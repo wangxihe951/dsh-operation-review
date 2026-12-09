@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const { useCallback, useEffect, useMemo, useState } = React;
+    const { useCallback, useEffect, useMemo, useState, useSyncExternalStore } = React;
 
     const ID = 'dsh-operation-review';
     const LS_KEY = ID + '.records.v1';
@@ -64,6 +64,87 @@ window.__ModuleLoader__.load({
         if (vars) for (const [a, b] of Object.entries(vars)) s = String(s).split('{' + a + '}').join(String(b));
         return s;
       }};
+    }
+
+    /* ------------------------------------------- live session event source */
+    // Verified against @alb233/dsh-error-monitor in this profile:
+    //   sessions service -> binding(sessionId).session -> session.eventSource
+    //   eventSource.getSnapshot() => { entries: [...] }, subscribe(listener)
+    //   entry = { type:'event'|'durable', event:{ type, seq, time, data } }
+    //   tool/call data = { callId, name, arguments, turn }
+    //   tool/result data carries callId and result payload.
+    function isRecord(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
+    function safeService(ctx, name) {
+      try { return ctx && typeof ctx.get === 'function' ? ctx.get(name) : undefined; } catch { return undefined; }
+    }
+    function sessionOf(sessions, id) {
+      if (typeof id !== 'string' || id === '' || sessions === undefined) return undefined;
+      try {
+        const b = typeof sessions.binding === 'function' ? sessions.binding(id) : undefined;
+        const s = b !== undefined && b !== null ? b.session : undefined;
+        return s !== undefined && s !== null ? s : undefined;
+      } catch { return undefined; }
+    }
+    function useStoreValue(store) {
+      const subscribe = useCallback(
+        l => (store !== undefined && store !== null && typeof store.subscribe === 'function') ? store.subscribe(l) : () => {},
+        [store]
+      );
+      const snap = useCallback(
+        () => (store !== undefined && store !== null && typeof store.getSnapshot === 'function') ? (() => { try { return store.getSnapshot(); } catch { return undefined; } })() : undefined,
+        [store]
+      );
+      return useSyncExternalStore(subscribe, snap, snap);
+    }
+    function durableEvent(entry) {
+      if (!isRecord(entry) || !isRecord(entry.event)) return undefined;
+      if (entry.type !== 'event' && entry.type !== 'durable') return undefined;
+      return entry.event;
+    }
+    function argSummary(args) {
+      if (!isRecord(args)) return '';
+      const keys = Object.keys(args);
+      if (!keys.length) return '';
+      return keys.slice(0, 4).map(k => {
+        let v = args[k];
+        if (typeof v === 'string' && v.length > 40) v = v.slice(0, 40) + '…';
+        else if (typeof v === 'object' && v !== null) v = '{…}';
+        return k + '=' + String(v);
+      }).join(' ');
+    }
+    /** Fold committed events into operation records: one row per tool call. */
+    function foldOperations(entriesSnapshot) {
+      const entries = isRecord(entriesSnapshot) ? entriesSnapshot.entries : undefined;
+      if (!Array.isArray(entries)) return [];
+      const calls = new Map();
+      const rows = [];
+      for (const entry of entries) {
+        const ev = durableEvent(entry);
+        if (ev === undefined) continue;
+        const data = isRecord(ev.data) ? ev.data : {};
+        if (ev.type === 'tool/call') {
+          const callId = typeof data.callId === 'string' ? data.callId : String(ev.seq);
+          const rec = {
+            key: 'call:' + callId,
+            ts: Number.isFinite(Number(ev.time)) ? Number(ev.time) : Date.now(),
+            where: '',
+            what: typeof data.name === 'string' && data.name ? data.name : 'tool',
+            detail: argSummary(data.arguments),
+            status: 'ok',
+            risk: /delete|remove|write|edit|install|patch|update|push|send/i.test(String(data.name || '')) ? 'high' : 'low',
+            turn: typeof data.turn === 'number' ? data.turn : null
+          };
+          calls.set(callId, rec);
+          rows.push(rec);
+        } else if (ev.type === 'tool/result') {
+          const callId = typeof data.callId === 'string' ? data.callId : '';
+          const rec = calls.get(callId);
+          if (rec !== undefined) {
+            if (data.ok === false || data.isError === true || (typeof data.error === 'string' && data.error !== '')) rec.status = 'fail';
+          }
+        }
+      }
+      return rows.sort((a, b) => a.ts - b.ts);
     }
 
     /* --------------------------------------------------------------- records */
@@ -201,6 +282,31 @@ window.__ModuleLoader__.load({
       const [stage, setStage] = useState(() => { try { return localStorage.getItem(PREF_KEY) || 'all'; } catch { return 'all'; } });
       const [now] = useState(() => Date.now());
 
+      // Resolve the current session through the real sessions service.
+      const ctx = props.ctx;
+      const sessions = safeService(ctx, 'sessions');
+      const sessionId = (typeof props.sessionId === 'string' && props.sessionId)
+        ? props.sessionId
+        : (() => { try { return sessions && typeof sessions.current === 'function' ? sessions.current() : undefined; } catch { return undefined; } })();
+      const session = sessionOf(sessions, typeof sessionId === 'object' && sessionId !== null ? sessionId.id : sessionId);
+      const eventSource = session !== undefined ? session.eventSource : undefined;
+      const eventsSnapshot = useStoreValue(eventSource);
+
+      // Fold live tool/call + tool/result events into operation rows.
+      useEffect(() => {
+        const rows = foldOperations(eventsSnapshot);
+        if (!rows.length) return;
+        setRecords(prev => {
+          const merged = new Map();
+          for (const r of prev) merged.set(r.key, r);
+          for (const r of rows) merged.set(r.key, { ...merged.get(r.key), ...r });
+          const next = Array.from(merged.values()).sort((a, b) => a.ts - b.ts);
+          saveRecords(next);
+          return next;
+        });
+      }, [eventsSnapshot]);
+
+      // Fallback: accept explicitly supplied operations if a host provides them.
       useEffect(() => {
         const incoming = props.operations || props.ops || props.sessionOps;
         if (!Array.isArray(incoming) || incoming.length === 0) return;
@@ -213,8 +319,9 @@ window.__ModuleLoader__.load({
               ts: Number(r.ts) || Date.now(),
               where: String(r.where || r.cwd || ''),
               what: String(r.what || r.name || 'tool'),
+              detail: '',
               status: r.status === 'fail' || r.ok === false ? 'fail' : 'ok',
-              risk: /delete|remove|rm\b|write|install|patch|update/i.test(String(r.what)) ? 'high' : 'low'
+              risk: /delete|remove|write|install|patch|update|push|send/i.test(String(r.what)) ? 'high' : 'low'
             }))
             .filter(r => !seen.has(r.key));
           if (!add.length) return prev;
@@ -290,6 +397,7 @@ window.__ModuleLoader__.load({
                 h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, fmtTime(r.ts) + ' · ' + r.where),
                 h('div', null,
                   r.what,
+                  r.detail ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, r.detail) : null,
                   h('span', { style: { marginLeft: 6, fontSize: 10, color: r.status === 'ok' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, r.status === 'ok' ? '● ' + t('ok') : '● ' + t('fail')),
                   r.risk === 'high' ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-warn-primary)' } }, '▲ ' + t('riskHigh')) : null
                 )
@@ -313,7 +421,7 @@ window.__ModuleLoader__.load({
           order: 60,
           label: () => I18N.zh.title,
           locale: I18N
-        }, (props) => h(Panel, props || {})));
+        }, (props) => h(Panel, { ...(props || {}), ctx })));
       }
     };
   }
