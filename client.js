@@ -35,6 +35,19 @@ window.__ModuleLoader__.load({
           shell: '命令', read: '读取', search: '检索', edit: '修改',
           web: '联网', job: '任务', skill: '技能', agent: '代理', other: '操作'
         },
+        rule: {
+          show: '规则',
+          hide: '收起',
+          axesTitle: '五维含义与单条打分依据',
+          axisDesc: {
+            eff: '动作是否直达目标：成功且是直接读取类操作得高分，绕路或失败扣分。',
+            info: '操作是否留下可复核信息：同时有位置和参数细节最高，缺一降档。',
+            exec: '这一次动作本身有没有跑通：成功 96，失败 30。',
+            result: '跑通之后结果是否可用：成功且无错误原因最高，带错误原因扣分。',
+            risk: '动作的潜在破坏力：高风险（递归删除、--force、改写历史、写文件等）压到 40。'
+          },
+          gradeTitle: '等级划分'
+        },
         grade: {
           title: '等级',
           weighted: '综合分 {n}',
@@ -107,6 +120,19 @@ window.__ModuleLoader__.load({
         toolKinds: {
           shell: 'Shell', read: 'Read', search: 'Search', edit: 'Edit',
           web: 'Web', job: 'Job', skill: 'Skill', agent: 'Agent', other: 'Op'
+        },
+        rule: {
+          show: 'Rules',
+          hide: 'Collapse',
+          axesTitle: 'What each axis means, and how one operation is scored',
+          axisDesc: {
+            eff: 'Whether the action went straight at the goal: a successful direct read scores highest; detours or failures lose points.',
+            info: 'Whether the action left reviewable detail: location and arguments together score highest; missing either drops a tier.',
+            exec: 'Whether this single action ran: success 96, failure 30.',
+            result: 'Whether the outcome is usable: success without an error reason scores highest; an error reason costs points.',
+            risk: 'Potential blast radius: high risk (recursive delete, --force, history rewrite, file writes) drops to 40.'
+          },
+          gradeTitle: 'Grade scale'
         },
         grade: {
           title: 'Grade',
@@ -576,7 +602,53 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function Card({ title, children, note, accent }) {
+    /**
+     * Explanation panel for the scoring rules. Lives inside the radar card (not a
+     * separate sidebar section) and opens from the card's 规则 button.
+     */
+    function RulePanel({ t }) {
+      const row = { display: 'flex', gap: 6, alignItems: 'baseline', padding: '3px 0' };
+      const axisColor = i => MINI_COLORS[i];
+      return h('div', {
+        style: {
+          marginTop: 10, padding: '8px 9px',
+          border: '1px solid var(--dsw-alias-border-l1)',
+          borderRadius: 8,
+          background: 'var(--dsw-alias-bg-layer-2)',
+          fontSize: 10, lineHeight: 1.55
+        }
+      },
+        h('div', { style: { fontWeight: 800, fontSize: 10.5, marginBottom: 5, color: 'var(--dsw-alias-label-primary)' } }, t('rule.axesTitle')),
+        ...AXES.map((a, i) => h('div', { key: a, style: row },
+          h('span', {
+            style: {
+              flex: '0 0 auto', fontWeight: 700, color: axisColor(i), minWidth: 62,
+              display: 'inline-flex', alignItems: 'center', gap: 4
+            }
+          },
+            h('span', { style: { width: 6, height: 6, borderRadius: 3, background: axisColor(i), flex: '0 0 auto' } }),
+            t('axes.' + a)
+          ),
+          h('span', { style: { color: 'var(--dsw-alias-label-secondary)', flex: 1 } }, t('rule.axisDesc.' + a))
+        )),
+        h('div', { style: { marginTop: 7, borderTop: '1px dashed var(--dsw-alias-border-l1)', paddingTop: 6 } },
+          h('div', { style: { fontWeight: 800, fontSize: 10.5, marginBottom: 4 } }, t('rule.gradeTitle')),
+          h('div', { style: { color: 'var(--dsw-alias-label-secondary)', marginBottom: 5 } }, t('grade.rule')),
+          ...GRADES.map(g => h('div', { key: g.key, style: { ...row, alignItems: 'center' } },
+            h('span', {
+              style: {
+                width: 20, height: 20, lineHeight: '20px', textAlign: 'center',
+                borderRadius: 5, background: g.bg, color: '#fff',
+                fontWeight: 900, fontSize: 11, flex: '0 0 auto'
+              }
+            }, g.key),
+            h('span', { style: { flex: 1, color: 'var(--dsw-alias-label-secondary)' } }, t('grade.grades.' + g.key))
+          ))
+        )
+      );
+    }
+
+    function Card({ title, children, note, accent, action }) {
       const bar = accent || 'linear-gradient(90deg,#2563eb,#7c3aed 55%,#059669)';
       return h('section', {
         style: {
@@ -601,7 +673,8 @@ window.__ModuleLoader__.load({
                 border: '1px solid var(--dsw-alias-border-l1)',
                 borderRadius: 999, padding: '1px 8px'
               }
-            }, note) : null
+            }, note) : null,
+            action ? h('span', { style: { marginLeft: note ? 5 : 'auto', display: 'inline-flex' } }, action) : null
           ),
           children
         )
@@ -831,6 +904,7 @@ window.__ModuleLoader__.load({
       const [now, setNow] = useState(() => Date.now());
       const [tick, setTick] = useState(0);
       const [expanded, setExpanded] = useState(false);
+      const [showRule, setShowRule] = useState(false);
 
       // The sidebar panel is global, so switching Sessions does not remount it.
       // Re-resolve the session periodically and on an explicit refresh; the
@@ -1009,30 +1083,30 @@ window.__ModuleLoader__.load({
               )
         ),
 
-        h(Card, { title: t('radar'), note: rows.length ? t('grade.title') : null },
+        h(Card, {
+          title: t('radar'),
+          note: rows.length ? t('grade.title') : null,
+          action: h('button', {
+            type: 'button',
+            onClick: () => setShowRule(v => !v),
+            style: {
+              fontSize: 10, fontWeight: 600, cursor: 'pointer',
+              border: '1px solid var(--dsw-alias-border-l1)',
+              borderRadius: 999, padding: '2px 9px',
+              background: showRule ? 'linear-gradient(90deg,#2563eb,#7c3aed)' : 'var(--dsw-alias-bg-layer-2)',
+              color: showRule ? '#fff' : 'var(--dsw-alias-label-secondary)'
+            }
+          }, showRule ? t('rule.hide') : t('rule.show'))
+        },
           rows.length === 0
             ? h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('noData'))
             : h('div', null,
                 h('div', { style: { display: 'flex', justifyContent: 'center' } }, h(Radar, { axes: scored.axes, t })),
                 h('div', { style: { display: 'flex', justifyContent: 'center', marginTop: 8 } },
                   h(GradeBadge, { axes: scored.axes, t, size: 52, showLabel: true })
-                ),
-                h('div', {
-                  style: {
-                    marginTop: 8, fontSize: 9.5, lineHeight: 1.5,
-                    color: 'var(--dsw-alias-label-tertiary)',
-                    borderTop: '1px dashed var(--dsw-alias-border-l1)', paddingTop: 6
-                  }
-                },
-                  t('grade.rule'),
-                  h('div', { style: { marginTop: 3 } },
-                    GRADES.map(g => h('span', {
-                      key: g.key,
-                      style: { display: 'inline-block', marginRight: 6, color: g.color, fontWeight: 700 }
-                    }, g.key)).reduce((acc, el) => acc.concat(el, ''), [])
-                  )
                 )
-              )
+              ),
+          showRule ? h(RulePanel, { t }) : null
         ),
 
         h(Card, { title: t('advice') },
