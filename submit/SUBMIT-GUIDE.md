@@ -73,3 +73,50 @@ description:
 | `keywords` 含 `dsh-plugin` | ✅ |
 | `private: true` | ✅ 已移除（否则无法发 npm） |
 | `description` | ✅ 已更新为当前真实功能（原文还写着旧的"3/10/周/月"阶段） |
+
+## 六、投稿前的实测核对（2026-12-10 01:50 完成）
+
+| 检查 | 方式 | 结果 |
+|---|---|---|
+| 元数据已推到远端 | CDN 读取远端 `package.json` | ✅ `private` 已移除、`repository`/`keywords` 齐全 |
+| 仓库公开可读 | 同一 CDN 读取返回 200 | ✅ public |
+| 条目未重复 | 探测 `data/plugins/wangxihe951__dsh-operation-review.yml` | ✅ 404，不存在 |
+| YAML 可解析 | Python `yaml.safe_load` | ✅ 通过 |
+| 英文描述单行、以句号结尾 | 规则断言 | ✅ |
+| 描述含 `: ` 已加引号 | 人工＋解析验证 | ✅ |
+
+剩余唯一门槛：**仓库创建满 1 天**（最早提交 `2026-12-09 23:02 +0800`，到 `2026-12-10 23:02` 之后提 PR）。
+
+## 七、PR 标题与正文（可直接粘贴）
+
+**标题**
+
+```text
+Add wangxihe951/dsh-operation-review
+```
+
+**正文**
+
+```markdown
+Adds `wangxihe951/dsh-operation-review` under `session`.
+
+A read-only journal for the tool calls in a Session. It reads the committed
+`tool/call` and `tool/result` events, folds them into one row per operation
+(time, location, action, outcome), and scores each row on five axes:
+execution efficiency, information quality, execution success, result quality,
+and risk. The aggregate is the arithmetic mean of the per-operation scores over
+the selected stage (cumulative-by-hour for today, the current day, or all), so
+a widget row and the panel can never disagree about what an axis means.
+
+Surfaces: a sidebar panel with the radar chart, an S/A/B/C/D/E grade from a
+weighted score, and a text review; plus a draggable, resizable floating widget
+in `shell.overlay` showing the latest operation.
+
+Read-only by design: it registers one POST route that lists Sessions and reads
+their events. It appends nothing, registers no tool, and writes no file.
+
+Manifest: `dsh.bundle.patch` → `./cordis.patch.yml`; client-only UI.
+No native dependencies, installs from source without a build step.
+```
+
+正文里没有夸大措辞：只陈述实际行为，且与代码一致（Host 只读路由、五维、S-E 等级、面板+挂件）。
