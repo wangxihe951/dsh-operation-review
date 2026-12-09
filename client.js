@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
     const LS_KEY = ID + '.records.v1';
     const PREF_KEY = ID + '.stage.v1';
     const PREF_SESSION = ID + '.session.v1';
-    const LIST_PAGE = 50;
+    const LIST_PAGE = 15;
     const ROUTE_PATH = '/api/dsh-operation-review/ops';
 
     /* ---------------------------------------------------------------- locale */
@@ -48,6 +48,8 @@ window.__ModuleLoader__.load({
           },
           gradeTitle: '等级划分'
         },
+        recFilters: { all: '全部', high: '高风险', fail: '失败' },
+        recView: { list: '列表', group: '分组' },
         grade: {
           title: '等级',
           weighted: '综合分 {n}',
@@ -134,6 +136,8 @@ window.__ModuleLoader__.load({
           },
           gradeTitle: 'Grade scale'
         },
+        recFilters: { all: 'All', high: 'High risk', fail: 'Failed' },
+        recView: { list: 'List', group: 'Grouped' },
         grade: {
           title: 'Grade',
           weighted: 'Weighted {n}',
@@ -648,6 +652,30 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /** One operation row, shared by the flat and the grouped record views. */
+    function RecRow({ r, t }) {
+      return h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', gap: 8,
+          borderTop: '1px solid var(--dsw-alias-border-l1)',
+          padding: '6px 0'
+        }
+      },
+        h(MiniRadar, { scores: scoreOne(r) }),
+        h('div', { style: { minWidth: 0, flex: 1 } },
+          h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+            fmtTime(r.ts) + (r.where ? ' · ' + r.where : '')),
+          h('div', null,
+            h(ToolChip, { name: r.what, t, small: true }),
+            r.detail ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, r.detail) : null,
+            h('span', { style: { marginLeft: 6, fontSize: 10, color: r.status === 'ok' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, r.status === 'ok' ? '● ' + t('ok') : '● ' + t('fail')),
+            r.status === 'fail' && r.reason ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-error-primary)' } }, '（' + r.reason + '）') : null,
+            r.risk === 'high' ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-warn-primary)' } }, '▲ ' + t('riskHigh')) : null
+          )
+        )
+      );
+    }
+
     function Card({ title, children, note, accent, action }) {
       const bar = accent || 'linear-gradient(90deg,#2563eb,#7c3aed 55%,#059669)';
       return h('section', {
@@ -905,6 +933,10 @@ window.__ModuleLoader__.load({
       const [tick, setTick] = useState(0);
       const [expanded, setExpanded] = useState(false);
       const [showRule, setShowRule] = useState(false);
+      // Records card: three-way filter plus a list/grouped view toggle.
+      const [recFilter, setRecFilter] = useState('all');
+      const [recView, setRecView] = useState('list');
+      const [openGroups, setOpenGroups] = useState({});
 
       // The sidebar panel is global, so switching Sessions does not remount it.
       // Re-resolve the session periodically and on an explicit refresh; the
@@ -973,6 +1005,31 @@ window.__ModuleLoader__.load({
       const facts = useMemo(() => factLines(scored, t), [scored, t]);
       const advises = useMemo(() => advise(rows), [rows]);
       const hourInfo = useMemo(() => stageInfo(records, 'hour', now), [records, now]);
+
+      // Records card derivations. Counts are computed on the stage-filtered rows
+      // so the tab numbers always match what the list would show.
+      const recFiltered = useMemo(() => {
+        if (recFilter === 'high') return rows.filter(r => r.risk === 'high');
+        if (recFilter === 'fail') return rows.filter(r => r.status === 'fail');
+        return rows;
+      }, [rows, recFilter]);
+      const recCounts = useMemo(() => ({
+        all: rows.length,
+        high: rows.filter(r => r.risk === 'high').length,
+        fail: rows.filter(r => r.status === 'fail').length
+      }), [rows]);
+      // Grouped view: one bucket per localized tool category, newest first.
+      const recGroups = useMemo(() => {
+        const map = new Map();
+        for (const r of recFiltered) {
+          const k = toolKind(r.what);
+          if (!map.has(k.key)) map.set(k.key, { kind: k, rows: [] });
+          map.get(k.key).rows.push(r);
+        }
+        return Array.from(map.values())
+          .map(g => ({ ...g, rows: g.rows.slice().sort((a, b) => b.ts - a.ts) }))
+          .sort((a, b) => b.rows.length - a.rows.length);
+      }, [recFiltered]);
 
       const pickStage = useCallback(s => {
         setStage(s); try { localStorage.setItem(PREF_KEY, s); } catch {}
@@ -1118,39 +1175,82 @@ window.__ModuleLoader__.load({
               )
         ),
 
-        h(Card, { title: t('recordResult'), note: t('count', { n: rows.length }) },
-          h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginBottom: 6 } },
-            h('button', { type: 'button', style: { fontSize: 10, cursor: 'pointer', border: 'none', background: 'none', color: 'var(--dsw-alias-brand-primary)' }, onClick: clear }, t('clear'))
+        h(Card, {
+          title: t('recordResult'),
+          note: t('count', { n: recFiltered.length }),
+          action: h('button', { type: 'button', style: { fontSize: 10, cursor: 'pointer', border: 'none', background: 'none', color: 'var(--dsw-alias-brand-primary)' }, onClick: clear }, t('clear'))
+        },
+          // Filter row: 全部 / 高风险 / 失败 with live counts.
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 } },
+            [
+              { k: 'all', label: t('recFilters.all'), n: recCounts.all, color: '#2563eb' },
+              { k: 'high', label: t('recFilters.high'), n: recCounts.high, color: '#d97706' },
+              { k: 'fail', label: t('recFilters.fail'), n: recCounts.fail, color: '#dc2626' }
+            ].map(f => h('button', {
+              key: f.k,
+              type: 'button',
+              onClick: () => { setRecFilter(f.k); setExpanded(false); },
+              style: {
+                fontSize: 10, fontWeight: 600, cursor: 'pointer',
+                border: '1px solid ' + (recFilter === f.k ? 'transparent' : 'var(--dsw-alias-border-l1)'),
+                borderRadius: 999, padding: '2px 9px',
+                background: recFilter === f.k ? f.color : 'var(--dsw-alias-bg-layer-2)',
+                color: recFilter === f.k ? '#fff' : 'var(--dsw-alias-label-secondary)'
+              }
+            }, f.label + ' ' + f.n)),
+            // View toggle sits at the right edge of the same row.
+            h('span', { style: { marginLeft: 'auto', display: 'inline-flex', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 999, overflow: 'hidden' } },
+              [['list', t('recView.list')], ['group', t('recView.group')]].map(([k, label]) => h('button', {
+                key: k,
+                type: 'button',
+                onClick: () => setRecView(k),
+                style: {
+                  fontSize: 10, fontWeight: 600, cursor: 'pointer', border: 'none',
+                  padding: '2px 8px',
+                  background: recView === k ? 'var(--dsw-alias-button-primary-fill)' : 'transparent',
+                  color: recView === k ? 'var(--dsw-alias-label-primary-foreground)' : 'var(--dsw-alias-label-tertiary)'
+                }
+              }, label))
+            )
           ),
-          rows.length === 0
+          recFiltered.length === 0
             ? h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('empty'))
-            : h('div', null,
-                rows.slice().reverse().slice(0, expanded ? rows.length : LIST_PAGE).map(r => h('div', {
-                  key: r.key,
-                  style: {
-                    display: 'flex', alignItems: 'center', gap: 8,
-                    borderTop: '1px solid var(--dsw-alias-border-l1)',
-                    padding: '6px 0'
-                  }
-                },
-                  h(MiniRadar, { scores: scoreOne(r) }),
-                  h('div', { style: { minWidth: 0, flex: 1 } },
-                    h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, fmtTime(r.ts) + (r.where ? ' · ' + r.where : '')),
-                    h('div', null,
-                      h(ToolChip, { name: r.what, t, small: true }),
-                      r.detail ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, r.detail) : null,
-                      h('span', { style: { marginLeft: 6, fontSize: 10, color: r.status === 'ok' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, r.status === 'ok' ? '● ' + t('ok') : '● ' + t('fail')),
-                      r.status === 'fail' && r.reason ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-error-primary)' } }, '（' + r.reason + '）') : null,
-                      r.risk === 'high' ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-warn-primary)' } }, '▲ ' + t('riskHigh')) : null
-                    )
-                  )
-                )),
-                rows.length > LIST_PAGE ? h('button', {
-                  type: 'button',
-                  style: { marginTop: 6, fontSize: 10, cursor: 'pointer', border: 'none', background: 'none', color: 'var(--dsw-alias-brand-primary)' },
-                  onClick: () => setExpanded(v => !v)
-                }, expanded ? t('showLess') : t('showAll', { n: rows.length })) : null
-              )
+            : recView === 'group'
+              ? h('div', null,
+                  recGroups.map(g => {
+                    const open = openGroups[g.kind.key] !== false;
+                    return h('div', { key: g.kind.key, style: { borderTop: '1px solid var(--dsw-alias-border-l1)', paddingTop: 5, marginTop: 5 } },
+                      h('button', {
+                        type: 'button',
+                        onClick: () => setOpenGroups(p => ({ ...p, [g.kind.key]: !open })),
+                        style: {
+                          width: '100%', display: 'flex', alignItems: 'center', gap: 6,
+                          border: 'none', background: 'none', cursor: 'pointer', padding: 0, marginBottom: open ? 5 : 0
+                        }
+                      },
+                        h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)' } }, open ? '▾' : '▸'),
+                        h(ToolChip, { name: g.rows[0].what, t, small: true }),
+                        h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)', marginLeft: 'auto' } }, String(g.rows.length))
+                      ),
+                      open ? g.rows.slice(0, expanded ? g.rows.length : LIST_PAGE).map(r => h(RecRow, { key: r.key, r, t })) : null,
+                      open && g.rows.length > LIST_PAGE
+                        ? h('button', {
+                            type: 'button',
+                            style: { marginTop: 4, fontSize: 9.5, cursor: 'pointer', border: 'none', background: 'none', color: 'var(--dsw-alias-brand-primary)' },
+                            onClick: () => setExpanded(v => !v)
+                          }, expanded ? t('showLess') : t('showAll', { n: g.rows.length }))
+                        : null
+                    );
+                  })
+                )
+              : h('div', null,
+                  recFiltered.slice().reverse().slice(0, expanded ? recFiltered.length : LIST_PAGE).map(r => h(RecRow, { key: r.key, r, t })),
+                  recFiltered.length > LIST_PAGE ? h('button', {
+                    type: 'button',
+                    style: { marginTop: 6, fontSize: 10, cursor: 'pointer', border: 'none', background: 'none', color: 'var(--dsw-alias-brand-primary)' },
+                    onClick: () => setExpanded(v => !v)
+                  }, expanded ? t('showLess') : t('showAll', { n: recFiltered.length })) : null
+                )
         ),
 
         h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-dimmed)', marginTop: 4 } }, t('sourceHint'))
