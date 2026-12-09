@@ -46,6 +46,18 @@
 
 只注册 `sidebar.panellist` 而不注册 `main`，点开时找不到正文会抛错。本插件两处都注册，点击侧边栏图标即可打开完整面板。
 
+## 数据来源（关键架构）
+
+浏览器侧的 `ctx.get('sessions')` **不是**宿主的会话服务（没有 `get`/`list`），`main` 槽也**不会**把 Session 交给面板。因此数据必须由 Host 提供：
+
+| 层 | 职责 | 用到的真实 API |
+|---|---|---|
+| Host（`index.js`） | 列会话、读事件、折叠成操作记录 | `ctx.get('sessions').list()` / `.get(id)`；`session.snapshotEvents()` |
+| Host 路由 | 暴露一个只读 POST 端点 | `ctx.get('connection').fetch.register({ path, methods:['POST'], requestBody:'buffered', fetch })` |
+| Client（`client.js`） | 定时 POST 该端点并渲染 | `fetch('/api/dsh-operation-review/ops')`（同源 cookie 认证） |
+
+端点：`POST /api/dsh-operation-review/ops`，请求体 `{ sessionId?: string }`，响应 `{ ok, sessions[], sessionId, ops[], warning }`。未指定 `sessionId` 时返回最新活跃会话。
+
 ## 权限与安全
 
 - **无操作权限**：不注册工具、不改会话日志、不改配置、不发网络请求。
