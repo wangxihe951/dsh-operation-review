@@ -1,9 +1,21 @@
 {
   "name": "dsh-operation-review",
   "version": "1.14.0",
-  "private": true,
   "type": "module",
-  "description": "只读操作记录与五维复盘插件：记录会话中的工具调用，按 3/10/周/月/全部 五阶段给出五维雷达图与结合式评鉴。",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wangxihe951/dsh-operation-review.git"
+  },
+  "homepage": "https://github.com/wangxihe951/dsh-operation-review",
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "deepseek-harness",
+    "audit",
+    "observability",
+    "radar"
+  ],
+  "description": "Read-only operation journal: records the tool calls in a Session, scores them on five weighted axes with an S–E grade, and presents a radar chart both in a sidebar panel and in a draggable floating widget.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

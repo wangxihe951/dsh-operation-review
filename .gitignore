@@ -2,3 +2,5 @@ node_modules/
 .dsh-market/
 *.log
 .DS_Store
+dist/
+.npm-cache/
