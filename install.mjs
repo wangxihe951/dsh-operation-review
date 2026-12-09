@@ -19,13 +19,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 
 const argv = process.argv.slice(2);
 const DRY = argv.includes('--dry-run');
 const REMOVE = argv.includes('--remove');
 
 const PLUGIN_NAME = 'dsh-operation-review';
-const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 function resolveDshHome() {
   if (process.env.DSH_HOME) return process.env.DSH_HOME;
