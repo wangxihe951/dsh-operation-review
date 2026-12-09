@@ -525,10 +525,13 @@ window.__ModuleLoader__.load({
       const cx = size / 2, cy = size / 2;
       // Reserve room for labels in BOTH modes: the compact radar uses one-character
       // axis names, so it still needs an 11px margin or the text is clipped.
-      const pad = compact ? Math.max(11, size * 0.13) : 46;
-      const R = Math.max(16, size / 2 - pad);
-      const labelR = R + (compact ? Math.max(8, size * 0.10) : 20);
-      const fs = compact ? Math.max(8, Math.round(size / 10)) : Math.max(10, Math.round(size / 22));
+      // The compact radar prints one-character axis names outside each vertex.
+      // Their boxes must fit inside the viewBox: reserve one full glyph height at
+      // the top (the "效" vertex), otherwise the glyph is clipped by the SVG edge.
+      const fs = compact ? Math.max(9, Math.round(size / 10)) : Math.max(10, Math.round(size / 22));
+      const pad = compact ? Math.max(16, Math.round(size * 0.19)) : 46;
+      const R = Math.max(14, size / 2 - pad);
+      const labelR = R + (compact ? Math.max(9, Math.round(fs * 0.95)) : 20);
       const pts = AXES.map((a, i) => {
         const ang = -Math.PI / 2 + i * 2 * Math.PI / AXES.length;
         const r = R * (axes[a] / 100);
@@ -538,7 +541,7 @@ window.__ModuleLoader__.load({
         const ang = -Math.PI / 2 + i * 2 * Math.PI / AXES.length;
         return (cx + R * f * Math.cos(ang)).toFixed(1) + ',' + (cy + R * f * Math.sin(ang)).toFixed(1);
       }).join(' ');
-      return h('svg', { width: size, height: size, viewBox: '0 0 ' + size + ' ' + size, role: 'img', 'aria-label': t('radar') },
+      return h('svg', { width: size, height: size, viewBox: '0 0 ' + size + ' ' + size, role: 'img', 'aria-label': t('radar'), style: { overflow: 'visible' } },
         h('defs', null,
           h('linearGradient', { id: 'dsh-or-radar-grad', x1: '0', y1: '0', x2: '1', y2: '1' },
             h('stop', { offset: '0%', stopColor: '#2563eb', stopOpacity: 0.55 }),
@@ -558,10 +561,13 @@ window.__ModuleLoader__.load({
           h('circle', { cx: p.x, cy: p.y, r: compact ? 2 : 4, fill: MINI_COLORS[AXES.indexOf(p.a)], stroke: '#fff', strokeWidth: compact ? 0.8 : 1.4 }),
           // Axis name is always shown; compact mode uses a one-character label.
           h('text', {
-            x: p.lx, y: p.ly + (compact ? fs * 0.36 : 0),
+            x: p.lx, y: p.ly,
             fontSize: fs,
             fontWeight: 700,
             textAnchor: 'middle',
+            // Center the glyph on its anchor so the top label cannot hang above
+            // the viewBox and get clipped.
+            dominantBaseline: compact ? 'central' : 'auto',
             fill: compact ? MINI_COLORS[AXES.indexOf(p.a)] : 'var(--dsw-alias-label-secondary)'
           }, compact ? AXIS_SHORT[p.a] : t('axes.' + p.a)),
           // Numeric score only when there is room for it.
