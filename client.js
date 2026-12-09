@@ -28,11 +28,25 @@ window.__ModuleLoader__.load({
         widget: {
           title: '最近操作',
           hide: '隐藏挂件',
+          resize: '拖动调整大小',
           avg: '均分 {n}'
         },
         toolKinds: {
           shell: '命令', read: '读取', search: '检索', edit: '修改',
           web: '联网', job: '任务', skill: '技能', agent: '代理', other: '操作'
+        },
+        grade: {
+          title: '等级',
+          weighted: '综合分 {n}',
+          rule: '综合分 = 执行有效性 25% + 结果有效性 25% + 风险评估 20% + 信息有效性 15% + 执行效率 15%；≥90 S，≥80 A，≥70 B，≥60 C，≥45 D，其余 E',
+          grades: {
+            S: '卓越 · 动作精准、风险低、信息完整',
+            A: '优秀 · 执行可靠、基本无风险',
+            B: '良好 · 结果达标，仍有优化空间',
+            C: '合格 · 能完成，但效率或信息偏弱',
+            D: '偏低 · 存在失败、重复或高风险环节',
+            E: '需改进 · 失败或高风险占主导'
+          }
         },
         summary: '摘要',
         radar: '五维评价',
@@ -87,11 +101,25 @@ window.__ModuleLoader__.load({
         widget: {
           title: 'Latest operation',
           hide: 'Hide widget',
+          resize: 'Drag to resize',
           avg: 'avg {n}'
         },
         toolKinds: {
           shell: 'Shell', read: 'Read', search: 'Search', edit: 'Edit',
           web: 'Web', job: 'Job', skill: 'Skill', agent: 'Agent', other: 'Op'
+        },
+        grade: {
+          title: 'Grade',
+          weighted: 'Weighted {n}',
+          rule: 'Weighted = exec 25% + result 25% + risk 20% + info 15% + eff 15%; ≥90 S, ≥80 A, ≥70 B, ≥60 C, ≥45 D, else E',
+          grades: {
+            S: 'Outstanding · precise, low-risk, complete',
+            A: 'Excellent · reliable, essentially no risk',
+            B: 'Good · on target, still improvable',
+            C: 'Fair · works, but weak efficiency or detail',
+            D: 'Low · failures, repeats or high risk present',
+            E: 'Needs work · failures or high risk dominate'
+          }
         },
         summary: 'Summary',
         radar: 'Five-axis review',
@@ -192,6 +220,41 @@ window.__ModuleLoader__.load({
     }
 
     const AXES = ['eff', 'info', 'exec', 'result', 'risk'];
+
+    /**
+     * Grade system. A single weighted score folds the five axes, then maps to one
+     * of six grades. Weights favour whether the action actually worked (exec,
+     * result) over how it was performed, and keep risk as a heavy negative.
+     *
+     *   score = 0.25*exec + 0.25*result + 0.20*risk + 0.15*info + 0.15*eff
+     *
+     *   S ≥ 90   A ≥ 80   B ≥ 70   C ≥ 60   D ≥ 45   E < 45
+     */
+    const AXIS_WEIGHTS = { exec: 0.25, result: 0.25, risk: 0.20, info: 0.15, eff: 0.15 };
+    const GRADES = [
+      { key: 'S', min: 90, color: '#7c3aed', bg: 'linear-gradient(135deg,#8b5cf6,#6d28d9)', label: '卓越' },
+      { key: 'A', min: 80, color: '#059669', bg: 'linear-gradient(135deg,#10b981,#047857)', label: '优秀' },
+      { key: 'B', min: 70, color: '#0284c7', bg: 'linear-gradient(135deg,#0ea5e9,#0369a1)', label: '良好' },
+      { key: 'C', min: 60, color: '#d97706', bg: 'linear-gradient(135deg,#f59e0b,#b45309)', label: '合格' },
+      { key: 'D', min: 45, color: '#ea580c', bg: 'linear-gradient(135deg,#f97316,#c2410c)', label: '偏低' },
+      { key: 'E', min: -1, color: '#dc2626', bg: 'linear-gradient(135deg,#ef4444,#b91c1c)', label: '需改进' }
+    ];
+    function weightedScore(axes) {
+      let sum = 0, wsum = 0;
+      for (const a of AXES) {
+        const w = AXIS_WEIGHTS[a] || 0;
+        sum += (Number(axes[a]) || 0) * w;
+        wsum += w;
+      }
+      return wsum > 0 ? sum / wsum : 0;
+    }
+    function gradeOf(axes) {
+      const score = Math.round(weightedScore(axes));
+      const g = GRADES.find(x => score >= x.min) || GRADES[GRADES.length - 1];
+      return { score, key: g.key, color: g.color, bg: g.bg, label: g.label };
+    }
+    /** Axis short labels for compact radars (one character per axis). */
+    const AXIS_SHORT = { eff: '效', info: '信', exec: '行', result: '果', risk: '险' };
     const AXIS_COLORS = {
       eff: 'var(--dsw-alias-brand-primary)',
       info: 'var(--dsw-alias-state-business-primary)',
@@ -428,13 +491,44 @@ window.__ModuleLoader__.load({
      * Five-axis radar. Default size is deliberately large (300) so the panel's
      * main chart is readable; `compact` drops the labels for the small widget.
      */
-    function Radar({ axes, t, size: sizeProp, compact }) {
+    /** Grade badge: big letter on its gradient, plus the localized meaning. */
+    function GradeBadge({ axes, t, size, showLabel }) {
+      const g = gradeOf(axes);
+      const s = typeof size === 'number' ? size : 42;
+      return h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 } },
+        h('span', {
+          style: {
+            flex: '0 0 auto',
+            width: s, height: s, borderRadius: Math.round(s / 4),
+            background: g.bg,
+            color: '#fff',
+            fontWeight: 900,
+            fontSize: Math.round(s * 0.56),
+            lineHeight: s + 'px',
+            textAlign: 'center',
+            letterSpacing: 0,
+            boxShadow: '0 2px 8px ' + g.color + '66'
+          },
+          title: t('grade.grades.' + g.key)
+        }, g.key),
+        h('div', { style: { minWidth: 0 } },
+          h('div', { style: { fontSize: 10, fontWeight: 700, color: g.color, whiteSpace: 'nowrap' } }, t('grade.weighted', { n: g.score })),
+          showLabel
+            ? h('div', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('grade.grades.' + g.key))
+            : null
+        )
+      );
+    }
+
+    function Radar({ axes, t, size: sizeProp, compact, shortLabels }) {
       const size = typeof sizeProp === 'number' ? sizeProp : 300;
-      const cx = size / 2, cy = size / 2 - 2;
-      const pad = compact ? 4 : 46;
-      const R = Math.max(18, size / 2 - pad);
-      const labelR = R + (compact ? 0 : 20);
-      const fs = compact ? 0 : Math.max(10, Math.round(size / 22));
+      const cx = size / 2, cy = size / 2;
+      // Reserve room for labels in BOTH modes: the compact radar uses one-character
+      // axis names, so it still needs an 11px margin or the text is clipped.
+      const pad = compact ? Math.max(11, size * 0.13) : 46;
+      const R = Math.max(16, size / 2 - pad);
+      const labelR = R + (compact ? Math.max(8, size * 0.10) : 20);
+      const fs = compact ? Math.max(8, Math.round(size / 10)) : Math.max(10, Math.round(size / 22));
       const pts = AXES.map((a, i) => {
         const ang = -Math.PI / 2 + i * 2 * Math.PI / AXES.length;
         const r = R * (axes[a] / 100);
@@ -462,7 +556,15 @@ window.__ModuleLoader__.load({
         }),
         ...pts.map(p => h('g', { key: p.a },
           h('circle', { cx: p.x, cy: p.y, r: compact ? 2 : 4, fill: MINI_COLORS[AXES.indexOf(p.a)], stroke: '#fff', strokeWidth: compact ? 0.8 : 1.4 }),
-          compact ? null : h('text', { x: p.lx, y: p.ly, fontSize: fs, fontWeight: 600, textAnchor: 'middle', fill: 'var(--dsw-alias-label-secondary)' }, t('axes.' + p.a)),
+          // Axis name is always shown; compact mode uses a one-character label.
+          h('text', {
+            x: p.lx, y: p.ly + (compact ? fs * 0.36 : 0),
+            fontSize: fs,
+            fontWeight: 700,
+            textAnchor: 'middle',
+            fill: compact ? MINI_COLORS[AXES.indexOf(p.a)] : 'var(--dsw-alias-label-secondary)'
+          }, compact ? AXIS_SHORT[p.a] : t('axes.' + p.a)),
+          // Numeric score only when there is room for it.
           compact ? null : h('text', { x: p.lx, y: p.ly + fs + 4, fontSize: fs + 1, fontWeight: 800, textAnchor: 'middle', fill: MINI_COLORS[AXES.indexOf(p.a)] }, String(axes[p.a]))
         ))
       );
@@ -560,6 +662,7 @@ window.__ModuleLoader__.load({
       // Draggable: position is absolute (left/top) and persisted; defaults to the
       // bottom-right seat, measured once the widget mounts.
       const POS_KEY = ID + '.widgetPos';
+      const SIZE_KEY = ID + '.widgetSize';
       const [pos, setPos] = useState(() => {
         try {
           const raw = localStorage.getItem(POS_KEY);
@@ -570,38 +673,60 @@ window.__ModuleLoader__.load({
         } catch {}
         return null;
       });
+      // Resizable: width drives the radar size; clamped so it stays usable.
+      const [width, setWidth] = useState(() => {
+        try {
+          const v = Number(localStorage.getItem(SIZE_KEY));
+          if (Number.isFinite(v) && v >= 168 && v <= 440) return Math.round(v);
+        } catch {}
+        return 210;
+      });
       const dragRef = useRef(null);
       const movedRef = useRef(false);
+      const resizeRef = useRef(null);
       useEffect(() => {
         if (pos !== null) return;
-        const w = 196, h = 132;
+        const w = width, h = 140;
         setPos({ x: Math.max(8, window.innerWidth - w - 16), y: Math.max(8, window.innerHeight - h - 96) });
-      }, [pos]);
+      }, [pos, width]);
 
       if (hidden || last === undefined) return null;
       const scores = scoreOne(last);
-      const avg = Math.round(AXES.reduce((s, a) => s + scores[a], 0) / AXES.length);
+      const grade = gradeOf(scores);
       const kind = toolKind(last.what);
+      const radarSize = Math.max(64, Math.round(width * 0.46));
 
       const onDown = (e) => {
         if (e.button !== undefined && e.button !== 0) return;
+        if (resizeRef.current !== null) return;
         const base = pos || { x: 0, y: 0 };
         dragRef.current = { dx: e.clientX - base.x, dy: e.clientY - base.y };
         movedRef.current = false;
         try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
       };
       const onMove = (e) => {
+        // Resize takes priority: width follows horizontal movement from the grip.
+        if (resizeRef.current !== null) {
+          const w = Math.max(168, Math.min(440, Math.round(resizeRef.current.w + (e.clientX - resizeRef.current.x))));
+          setWidth(w);
+          return;
+        }
         if (dragRef.current === null) return;
         const nx = e.clientX - dragRef.current.dx;
         const ny = e.clientY - dragRef.current.dy;
         if (Math.abs(nx - (pos ? pos.x : nx)) > 2 || Math.abs(ny - (pos ? pos.y : ny)) > 2) movedRef.current = true;
-        const w = 196, h = 132;
+        const w = width, h = 140;
         setPos({
           x: Math.max(4, Math.min(window.innerWidth - w - 4, nx)),
           y: Math.max(4, Math.min(window.innerHeight - h - 4, ny))
         });
       };
       const onUp = () => {
+        if (resizeRef.current !== null) {
+          resizeRef.current = null;
+          try { localStorage.setItem(SIZE_KEY, String(width)); } catch {}
+          return;
+        }
         if (dragRef.current === null) return;
         dragRef.current = null;
         if (movedRef.current) {
@@ -624,7 +749,7 @@ window.__ModuleLoader__.load({
           left: pos ? pos.x : 16,
           top: pos ? pos.y : 96,
           zIndex: 60,
-          width: 196,
+          width: width,
           padding: '9px 10px 10px',
           borderRadius: 14,
           border: '1px solid ' + kind.color + '66',
@@ -636,7 +761,8 @@ window.__ModuleLoader__.load({
           fontFamily: 'inherit',
           cursor: dragRef.current === null ? 'grab' : 'grabbing',
           userSelect: 'none',
-          touchAction: 'none'
+          touchAction: 'none',
+          boxSizing: 'border-box'
         }
       },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 } },
@@ -656,33 +782,12 @@ window.__ModuleLoader__.load({
           }, '×')
         ),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h(Radar, { axes: scores, t, size: 92, compact: true }),
-          h('div', { style: { minWidth: 0, flex: 1 } },
-            // Visual category chip instead of the raw English tool name.
-            h('div', { style: { marginBottom: 4 } }, h(ToolChip, { name: last.what, t })),
-            h('div', { style: { fontSize: 9.5, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } },
+          h(Radar, { axes: scores, t, size: radarSize, compact: true }),
+          h('div', { style: { minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 5 } },
+            h(ToolChip, { name: last.what, t }),
+            h(GradeBadge, { axes: scores, t, size: Math.max(30, Math.round(radarSize * 0.34)), showLabel: width >= 230 }),
+            h('div', { style: { fontSize: 9, color: 'var(--dsw-alias-label-secondary)' } },
               (last.status === 'ok' ? '● ' + t('ok') : '● ' + t('fail')) + (last.risk === 'high' ? '  ▲ ' + t('riskHigh') : '')
-            ),
-            // Average as a small filled bar so the number is readable at a glance.
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 5 } },
-              h('div', {
-                style: {
-                  position: 'relative', flex: 1, height: 5, borderRadius: 3,
-                  background: 'rgba(100,116,139,.22)', overflow: 'hidden'
-                }
-              },
-                h('div', {
-                  style: {
-                    position: 'absolute', left: 0, top: 0, bottom: 0,
-                    width: Math.max(4, avg) + '%',
-                    borderRadius: 3,
-                    background: avg >= 80 ? 'linear-gradient(90deg,#059669,#10b981)'
-                      : avg >= 60 ? 'linear-gradient(90deg,#d97706,#f59e0b)'
-                      : 'linear-gradient(90deg,#dc2626,#ef4444)'
-                  }
-                })
-              ),
-              h('span', { style: { fontSize: 10, fontWeight: 800, color: 'var(--dsw-alias-label-primary)' } }, String(avg))
             )
           )
         ),
@@ -690,7 +795,25 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } },
             last.where || String(last.what || '')),
           h('span', { style: { fontSize: 8.5, color: 'var(--dsw-alias-label-dimmed)', flex: '0 0 auto' } }, '⠿')
-        )
+        ),
+        // Resize grip: drag horizontally to change the widget width.
+        h('span', {
+          onPointerDown: (e) => {
+            if (e.button !== undefined && e.button !== 0) return;
+            e.stopPropagation();
+            resizeRef.current = { x: e.clientX, w: width };
+            try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+          },
+          onPointerMove: onMove,
+          onPointerUp: onUp,
+          onPointerCancel: onUp,
+          title: t('widget.resize'),
+          style: {
+            position: 'absolute', right: 2, bottom: 2, width: 14, height: 14,
+            cursor: 'nwse-resize', borderRadius: 4,
+            background: 'linear-gradient(135deg, transparent 45%, ' + kind.color + '99 45%, ' + kind.color + '99 60%, transparent 60%)'
+          }
+        })
       );
     }
 
@@ -880,10 +1003,30 @@ window.__ModuleLoader__.load({
               )
         ),
 
-        h(Card, { title: t('radar') },
+        h(Card, { title: t('radar'), note: rows.length ? t('grade.title') : null },
           rows.length === 0
             ? h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('noData'))
-            : h('div', { style: { display: 'flex', justifyContent: 'center' } }, h(Radar, { axes: scored.axes, t }))
+            : h('div', null,
+                h('div', { style: { display: 'flex', justifyContent: 'center' } }, h(Radar, { axes: scored.axes, t })),
+                h('div', { style: { display: 'flex', justifyContent: 'center', marginTop: 8 } },
+                  h(GradeBadge, { axes: scored.axes, t, size: 52, showLabel: true })
+                ),
+                h('div', {
+                  style: {
+                    marginTop: 8, fontSize: 9.5, lineHeight: 1.5,
+                    color: 'var(--dsw-alias-label-tertiary)',
+                    borderTop: '1px dashed var(--dsw-alias-border-l1)', paddingTop: 6
+                  }
+                },
+                  t('grade.rule'),
+                  h('div', { style: { marginTop: 3 } },
+                    GRADES.map(g => h('span', {
+                      key: g.key,
+                      style: { display: 'inline-block', marginRight: 6, color: g.color, fontWeight: 700 }
+                    }, g.key)).reduce((acc, el) => acc.concat(el, ''), [])
+                  )
+                )
+              )
         ),
 
         h(Card, { title: t('advice') },
