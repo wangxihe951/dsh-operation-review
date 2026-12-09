@@ -676,7 +676,16 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function Card({ title, children, note, accent, action }) {
+    /**
+     * Card with a sticky, collapsible header. The header pins to the top of the
+     * panel's scroll container, so while scrolling the current section's title
+     * stays visible and the next card's title takes over as it arrives.
+     *
+     * `overflow: hidden` is deliberately NOT set on the section: it would make
+     * `position: sticky` inert inside, so the corners are rounded per element.
+     */
+    function Card({ title, children, note, accent, action, defaultOpen }) {
+      const [open, setOpen] = useState(defaultOpen !== false);
       const bar = accent || 'linear-gradient(90deg,#2563eb,#7c3aed 55%,#059669)';
       return h('section', {
         style: {
@@ -684,28 +693,56 @@ window.__ModuleLoader__.load({
           borderRadius: 10,
           margin: '10px 0',
           background: 'var(--dsw-alias-bg-layer-1)',
-          boxShadow: '0 1px 2px rgba(15,23,42,.06), 0 4px 12px rgba(15,23,42,.04)',
-          overflow: 'hidden'
+          boxShadow: '0 1px 2px rgba(15,23,42,.06), 0 4px 12px rgba(15,23,42,.04)'
         }
       },
-        h('div', { style: { height: 2.5, background: bar } }),
-        h('div', { style: { padding: '10px 12px 12px' } },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, marginBottom: 9 } },
+        h('div', {
+          style: {
+            position: 'sticky',
+            top: -1,
+            zIndex: 3,
+            background: 'var(--dsw-alias-bg-layer-1)',
+            borderTopLeftRadius: 9,
+            borderTopRightRadius: 9,
+            borderBottom: open ? '1px solid var(--dsw-alias-border-l1)' : 'none',
+            // A soft drop keeps the pinned header readable over scrolling rows.
+            boxShadow: open ? '0 2px 6px rgba(15,23,42,.05)' : 'none'
+          }
+        },
+          h('div', { style: { height: 2.5, background: bar, borderTopLeftRadius: 9, borderTopRightRadius: 9 } }),
+          h('div', {
+            onClick: () => setOpen(v => !v),
+            role: 'button',
+            title: open ? '收起' : '展开',
+            style: {
+              display: 'flex', alignItems: 'center', gap: 7,
+              padding: '8px 12px',
+              cursor: 'pointer',
+              userSelect: 'none'
+            }
+          },
+            h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', flex: '0 0 auto', width: 8 } }, open ? '▾' : '▸'),
             h('span', { style: { width: 7, height: 7, borderRadius: 4, background: bar, flex: '0 0 auto' } }),
-            h('span', { style: { fontWeight: 700, letterSpacing: .2, color: 'var(--dsw-alias-label-primary)' } }, title),
+            h('span', { style: { fontWeight: 700, letterSpacing: .2, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, title),
             note ? h('span', {
               style: {
                 marginLeft: 'auto', fontSize: 10, fontWeight: 600,
                 color: 'var(--dsw-alias-label-secondary)',
                 background: 'var(--dsw-alias-bg-layer-2)',
                 border: '1px solid var(--dsw-alias-border-l1)',
-                borderRadius: 999, padding: '1px 8px'
+                borderRadius: 999, padding: '1px 8px',
+                flex: '0 0 auto'
               }
             }, note) : null,
-            action ? h('span', { style: { marginLeft: note ? 5 : 'auto', display: 'inline-flex' } }, action) : null
-          ),
-          children
-        )
+            action
+              ? h('span', {
+                  onClick: e => e.stopPropagation(),
+                  style: { marginLeft: note ? 5 : 'auto', display: 'inline-flex', flex: '0 0 auto' }
+                }, action)
+              : null
+          )
+        ),
+        open ? h('div', { style: { padding: '10px 12px 12px' } }, children) : null
       );
     }
 

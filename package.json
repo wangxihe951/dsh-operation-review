@@ -1,6 +1,6 @@
 {
   "name": "dsh-operation-review",
-  "version": "1.12.0",
+  "version": "1.13.0",
   "private": true,
   "type": "module",
   "description": "只读操作记录与五维复盘插件：记录会话中的工具调用，按 3/10/周/月/全部 五阶段给出五维雷达图与结合式评鉴。",
