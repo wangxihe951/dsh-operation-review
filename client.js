@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
           show: '规则',
           hide: '收起',
           axesTitle: '五维含义与单条打分依据',
+          aggregate: '面板显示的是当前阶段内所有操作单条得分的平均值，与右上角挂件用的是同一套规则；挂件只显示最近一条操作。五个维度都是分数越高越好，风险维度高分表示越安全。',
           axisDesc: {
             eff: '动作是否直达目标：成功且是直接读取类操作得高分，绕路或失败扣分。',
             info: '操作是否留下可复核信息：同时有位置和参数细节最高，缺一降档。',
@@ -127,6 +128,7 @@ window.__ModuleLoader__.load({
           show: 'Rules',
           hide: 'Collapse',
           axesTitle: 'What each axis means, and how one operation is scored',
+          aggregate: 'The panel shows the mean of the per-operation scores for the current stage, using the same rules as the widget in the corner; the widget only shows the latest operation. A higher score is better on all five axes, so a high risk score means safer.',
           axisDesc: {
             eff: 'Whether the action went straight at the goal: a successful direct read scores highest; detours or failures lose points.',
             info: 'Whether the action left reviewable detail: location and arguments together score highest; missing either drops a tier.',
@@ -382,12 +384,20 @@ window.__ModuleLoader__.load({
       const whereSet = new Set(rows.map(r => r.where).filter(Boolean));
       const whatSet = new Set(rows.map(r => r.what));
       const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
+      // ONE scoring source for both views. Each aggregate axis is the arithmetic
+      // mean of the same per-operation axis the floating widget draws, so a single
+      // operation and the period it belongs to can never disagree about what an
+      // axis means. Previously the aggregate used its own formulas and the risk
+      // axis subtracted 20 per high-risk operation, which clamps to 0 once a
+      // session holds five of them while a safe latest row still read 95.
+      const perOpScores = rows.map(r => scoreOne(r));
+      const avg = k => Math.round(perOpScores.reduce((s, x) => s + x[k], 0) / n);
       const axes = {
-        eff: clamp(70 - Math.min(40, perOp / 3) - Math.min(15, repeat * 3)),
-        info: clamp(40 + Math.min(45, whatSet.size * 6) + Math.min(15, whereSet.size * 3)),
-        exec: clamp(okRate * 100),
-        result: clamp(okRate * 85 + Math.min(15, whatSet.size * 2)),
-        risk: clamp(100 - riskOps * 20 - fail * 5)
+        eff: clamp(avg('eff')),
+        info: clamp(avg('info')),
+        exec: clamp(avg('exec')),
+        result: clamp(avg('result')),
+        risk: clamp(avg('risk'))
       };
       const weakest = AXES.slice().sort((a, b) => axes[a] - axes[b])[0];
       const strongest = AXES.slice().sort((a, b) => axes[b] - axes[a])[0];
@@ -623,6 +633,7 @@ window.__ModuleLoader__.load({
         }
       },
         h('div', { style: { fontWeight: 800, fontSize: 10.5, marginBottom: 5, color: 'var(--dsw-alias-label-primary)' } }, t('rule.axesTitle')),
+        h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', marginBottom: 5 } }, t('rule.aggregate')),
         ...AXES.map((a, i) => h('div', { key: a, style: row },
           h('span', {
             style: {
