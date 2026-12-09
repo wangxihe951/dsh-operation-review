@@ -25,6 +25,11 @@ window.__ModuleLoader__.load({
         stage: '阶段',
         stages: { hour: '按小时（累计）', day: '今天', all: '全部' },
         hourInfo: '今天已累计 {d}，计入第 {h} 小时档（不足一小时按一小时计）',
+        widget: {
+          title: '最近操作',
+          hide: '隐藏挂件',
+          avg: '均分 {n}'
+        },
         summary: '摘要',
         radar: '五维评价',
         advice: '结合式评鉴',
@@ -75,6 +80,11 @@ window.__ModuleLoader__.load({
         stage: 'Stage',
         stages: { hour: 'By hour (cumulative)', day: 'Today', all: 'All' },
         hourInfo: 'Accumulated {d} today → hour bucket {h} (a partial hour counts as one)',
+        widget: {
+          title: 'Latest operation',
+          hide: 'Hide widget',
+          avg: 'avg {n}'
+        },
         summary: 'Summary',
         radar: 'Five-axis review',
         advice: 'Combined assessment',
@@ -144,10 +154,13 @@ window.__ModuleLoader__.load({
       }, [service]);
       const active = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
       const lang = String(active || '').toLowerCase().startsWith('en') ? 'en' : 'zh';
+      // Keys are dotted paths ('facts.total', 'axes.eff'): resolve them through
+      // the nested locale objects, not as flat lookups, or the key itself leaks
+      // into the UI.
+      const dig = (obj, path) => path.split('.').reduce((o, p) => (o === null || o === undefined ? undefined : o[p]), obj);
       return { lang, t: (k, vars) => {
-        const table = I18N[lang] || I18N.zh;
-        let s = table[k];
-        if (s === undefined) s = I18N.zh[k];
+        let s = dig(I18N[lang] || I18N.zh, k);
+        if (s === undefined) s = dig(I18N.zh, k);
         if (s === undefined) return k;
         if (vars) for (const [a, b] of Object.entries(vars)) s = String(s).split('{' + a + '}').join(String(b));
         return s;
@@ -361,12 +374,21 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function Radar({ axes, t }) {
-      const size = 208, cx = 104, cy = 100, R = 70;
+    /**
+     * Five-axis radar. Default size is deliberately large (300) so the panel's
+     * main chart is readable; `compact` drops the labels for the small widget.
+     */
+    function Radar({ axes, t, size: sizeProp, compact }) {
+      const size = typeof sizeProp === 'number' ? sizeProp : 300;
+      const cx = size / 2, cy = size / 2 - 2;
+      const pad = compact ? 4 : 46;
+      const R = Math.max(18, size / 2 - pad);
+      const labelR = R + (compact ? 0 : 20);
+      const fs = compact ? 0 : Math.max(10, Math.round(size / 22));
       const pts = AXES.map((a, i) => {
         const ang = -Math.PI / 2 + i * 2 * Math.PI / AXES.length;
         const r = R * (axes[a] / 100);
-        return { a, x: cx + r * Math.cos(ang), y: cy + r * Math.sin(ang), lx: cx + (R + 22) * Math.cos(ang), ly: cy + (R + 22) * Math.sin(ang) };
+        return { a, x: cx + r * Math.cos(ang), y: cy + r * Math.sin(ang), lx: cx + labelR * Math.cos(ang), ly: cy + labelR * Math.sin(ang) };
       });
       const ring = f => AXES.map((_, i) => {
         const ang = -Math.PI / 2 + i * 2 * Math.PI / AXES.length;
@@ -380,18 +402,18 @@ window.__ModuleLoader__.load({
             h('stop', { offset: '100%', stopColor: '#059669', stopOpacity: 0.4 })
           )
         ),
-        [0.25, 0.5, 0.75, 1].map(f => h('polygon', { key: 'r' + f, points: ring(f), fill: 'none', stroke: 'var(--dsw-alias-border-l1)', strokeWidth: 1 })),
+        [0.25, 0.5, 0.75, 1].map(f => h('polygon', { key: 'r' + f, points: ring(f), fill: 'none', stroke: 'var(--dsw-alias-border-l1)', strokeWidth: compact ? 0.8 : 1.2 })),
         h('polygon', {
           points: pts.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' '),
           fill: 'url(#dsh-or-radar-grad)',
           stroke: '#2563eb',
-          strokeWidth: 2.2,
+          strokeWidth: compact ? 1.4 : 2.6,
           strokeLinejoin: 'round'
         }),
         ...pts.map(p => h('g', { key: p.a },
-          h('circle', { cx: p.x, cy: p.y, r: 3.4, fill: MINI_COLORS[AXES.indexOf(p.a)], stroke: '#fff', strokeWidth: 1 }),
-          h('text', { x: p.lx, y: p.ly, fontSize: 10.5, fontWeight: 600, textAnchor: 'middle', fill: 'var(--dsw-alias-label-secondary)' }, t('axes.' + p.a)),
-          h('text', { x: p.lx, y: p.ly + 13, fontSize: 11, fontWeight: 700, textAnchor: 'middle', fill: MINI_COLORS[AXES.indexOf(p.a)] }, String(axes[p.a]))
+          h('circle', { cx: p.x, cy: p.y, r: compact ? 2 : 4, fill: MINI_COLORS[AXES.indexOf(p.a)], stroke: '#fff', strokeWidth: compact ? 0.8 : 1.4 }),
+          compact ? null : h('text', { x: p.lx, y: p.ly, fontSize: fs, fontWeight: 600, textAnchor: 'middle', fill: 'var(--dsw-alias-label-secondary)' }, t('axes.' + p.a)),
+          compact ? null : h('text', { x: p.lx, y: p.ly + fs + 4, fontSize: fs + 1, fontWeight: 800, textAnchor: 'middle', fill: MINI_COLORS[AXES.indexOf(p.a)] }, String(axes[p.a]))
         ))
       );
     }
@@ -428,30 +450,13 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function Panel(props) {
-      const ctx = props.ctx;
-      const { lang, t } = useLocale(ctx);
-      const [records, setRecords] = useState(loadRecords);
-      const [stage, setStage] = useState(() => { try { return localStorage.getItem(PREF_KEY) || 'day'; } catch { return 'day'; } });
-      const [now, setNow] = useState(() => Date.now());
-      const [tick, setTick] = useState(0);
-      const [expanded, setExpanded] = useState(false);
-
-      // The sidebar panel is global, so switching Sessions does not remount it.
-      // Re-resolve the session periodically and on an explicit refresh; the
-      // interval is cleaned up on unmount.
-      useEffect(() => {
-        const id = setInterval(() => { setNow(Date.now()); setTick(v => v + 1); }, 30000);
-        return () => clearInterval(id);
-      }, []);
-
-      // Data comes from the Host route registered by index.js. The browser-side
-      // `ctx.get('sessions')` is NOT the host sessions service (no get/list), and
-      // the `main` slot does not hand this panel a Session, so the panel must ask
-      // the Host over the same-origin wire (the browser cookie authenticates it).
-      const [pickedId, setPickedId] = useState(() => { try { return localStorage.getItem(PREF_SESSION) || ''; } catch { return ''; } });
+    /**
+     * Shared data hook: POSTs the Host route and returns the narrowest useful
+     * shape. Used by both the sidebar panel and the floating widget so the two
+     * never disagree about what the latest operation is.
+     */
+    function useOps(pickedId, tick) {
       const [remote, setRemote] = useState({ sessions: [], sessionId: null, ops: [], warning: '', error: '', loading: true });
-
       useEffect(() => {
         let alive = true;
         let timer = null;
@@ -481,6 +486,102 @@ window.__ModuleLoader__.load({
         timer = setInterval(load, 8000);
         return () => { alive = false; if (timer !== null) clearInterval(timer); };
       }, [pickedId, tick]);
+      return remote;
+    }
+
+    /**
+     * Floating widget pinned to the bottom-right of the shell (the same seat the
+     * pet/announcement widgets use). It always shows THIS latest operation's
+     * five-axis radar, so the score is visible without opening the sidebar panel.
+     */
+    function Widget(props) {
+      const ctx = props.ctx;
+      const { t } = useLocale(ctx);
+      const [hidden, setHidden] = useState(() => { try { return localStorage.getItem(ID + '.widgetHidden') === '1'; } catch { return false; } });
+      const [pickedId] = useState(() => { try { return localStorage.getItem(PREF_SESSION) || ''; } catch { return ''; } });
+      const [tick, setTick] = useState(0);
+      useEffect(() => {
+        const id = setInterval(() => setTick(v => v + 1), 8000);
+        return () => clearInterval(id);
+      }, []);
+      const remote = useOps(pickedId, tick);
+      const last = remote.ops.length ? remote.ops[remote.ops.length - 1] : undefined;
+      if (hidden || last === undefined) return null;
+      const scores = scoreOne(last);
+      const avg = Math.round(AXES.reduce((s, a) => s + scores[a], 0) / AXES.length);
+      const close = () => {
+        setHidden(true);
+        try { localStorage.setItem(ID + '.widgetHidden', '1'); } catch {}
+      };
+      return h('div', {
+        style: {
+          position: 'fixed', right: 16, bottom: 96, zIndex: 60,
+          width: 188, padding: '9px 10px 10px',
+          borderRadius: 14,
+          border: '1px solid rgba(37,99,235,.35)',
+          background: 'linear-gradient(160deg, rgba(37,99,235,.16), rgba(124,58,237,.14) 60%, rgba(5,150,105,.12))',
+          backdropFilter: 'blur(12px) saturate(160%)',
+          WebkitBackdropFilter: 'blur(12px) saturate(160%)',
+          boxShadow: '0 6px 22px rgba(15,23,42,.18)',
+          color: 'var(--dsw-alias-label-primary)',
+          fontFamily: 'inherit'
+        }
+      },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 } },
+          h('span', {
+            style: {
+              width: 8, height: 8, borderRadius: 4,
+              background: last.status === 'ok' ? '#059669' : '#dc2626',
+              boxShadow: '0 0 0 3px rgba(5,150,105,.16)'
+            }
+          }),
+          h('span', { style: { fontSize: 10.5, fontWeight: 700, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, t('widget.title')),
+          h('span', {
+            style: { fontSize: 13, fontWeight: 800, color: '#2563eb', cursor: 'pointer', lineHeight: 1, padding: '0 2px' },
+            onClick: close,
+            role: 'button',
+            title: t('widget.hide')
+          }, '×')
+        ),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h(Radar, { axes: scores, t, size: 96, compact: true }),
+          h('div', { style: { minWidth: 0, flex: 1 } },
+            h('div', { style: { fontSize: 11, fontWeight: 700, marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, last.what),
+            h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } },
+              (last.status === 'ok' ? t('ok') : t('fail')) + (last.risk === 'high' ? ' · ' + t('riskHigh') : '')
+            ),
+            h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, t('widget.avg', { n: avg }))
+          )
+        ),
+        last.where
+          ? h('div', { style: { marginTop: 4, fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, last.where)
+          : null
+      );
+    }
+
+    function Panel(props) {
+      const ctx = props.ctx;
+      const { lang, t } = useLocale(ctx);
+      const [records, setRecords] = useState(loadRecords);
+      const [stage, setStage] = useState(() => { try { return localStorage.getItem(PREF_KEY) || 'day'; } catch { return 'day'; } });
+      const [now, setNow] = useState(() => Date.now());
+      const [tick, setTick] = useState(0);
+      const [expanded, setExpanded] = useState(false);
+
+      // The sidebar panel is global, so switching Sessions does not remount it.
+      // Re-resolve the session periodically and on an explicit refresh; the
+      // interval is cleaned up on unmount.
+      useEffect(() => {
+        const id = setInterval(() => { setNow(Date.now()); setTick(v => v + 1); }, 30000);
+        return () => clearInterval(id);
+      }, []);
+
+      // Data comes from the Host route registered by index.js. The browser-side
+      // `ctx.get('sessions')` is NOT the host sessions service (no get/list), and
+      // the `main` slot does not hand this panel a Session, so the panel must ask
+      // the Host over the same-origin wire (the browser cookie authenticates it).
+      const [pickedId, setPickedId] = useState(() => { try { return localStorage.getItem(PREF_SESSION) || ''; } catch { return ''; } });
+      const remote = useOps(pickedId, tick);
 
       // Host rows are the source of truth; keep them in the same shape as before
       // and persist a local copy so the panel still shows history offline.
@@ -735,6 +836,16 @@ window.__ModuleLoader__.load({
           label: () => I18N.zh.title,
           locale: I18N
         }, (props) => h(Icon, props || {})));
+
+        // 3) Floating widget in the shell overlay (same seat family as the pet
+        //    and the market announcement): always shows the latest operation's
+        //    five-axis radar without opening the sidebar panel.
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: ID + '-widget',
+          order: 60,
+          locale: I18N
+        }, () => h(Widget, { ctx })));
       }
     };
   }
