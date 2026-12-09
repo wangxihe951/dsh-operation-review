@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const { useCallback, useEffect, useMemo, useState } = React;
+    const { useCallback, useEffect, useMemo, useState, useSyncExternalStore } = React;
 
     const ID = 'dsh-operation-review';
     const LS_KEY = ID + '.records.v1';
@@ -23,7 +23,8 @@ window.__ModuleLoader__.load({
         title: '操作复盘',
         subtitle: '只读 · 记录本会话的操作并做五维复盘',
         stage: '阶段',
-        stages: { s3: '每 3 次', s10: '每 10 次', week: '每周', month: '每月', all: '全部' },
+        stages: { hour: '按小时（累计）', day: '今天', all: '全部' },
+        hourInfo: '今天已累计 {d}，计入第 {h} 小时档（不足一小时按一小时计）',
         summary: '摘要',
         radar: '五维评价',
         advice: '结合式评鉴',
@@ -72,7 +73,8 @@ window.__ModuleLoader__.load({
         title: 'Operation review',
         subtitle: 'Read-only · records this session’s operations and reviews them on five axes',
         stage: 'Stage',
-        stages: { s3: 'Every 3', s10: 'Every 10', week: 'Weekly', month: 'Monthly', all: 'All' },
+        stages: { hour: 'By hour (cumulative)', day: 'Today', all: 'All' },
+        hourInfo: 'Accumulated {d} today → hour bucket {h} (a partial hour counts as one)',
         summary: 'Summary',
         radar: 'Five-axis review',
         advice: 'Combined assessment',
@@ -119,13 +121,34 @@ window.__ModuleLoader__.load({
       }
     };
 
-    function useLocale() {
-      const [lang] = useState(() => {
-        try { return (navigator.language || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en'; }
-        catch { return 'zh'; }
-      });
+    /**
+     * Resolve the UI language from the HOST locale service, not navigator.language:
+     * DSH keeps its own language setting, and `ctx.get('locale')` is the verified
+     * source (error-monitor reads it the same way). Falls back to zh.
+     */
+    function useLocale(ctx) {
+      const service = (() => {
+        try { return ctx && typeof ctx.get === 'function' ? ctx.get('locale') : undefined; }
+        catch { return undefined; }
+      })();
+      const subscribe = useCallback(
+        l => (service && typeof service.subscribe === 'function' ? service.subscribe(l) : () => {}),
+        [service]
+      );
+      const getSnapshot = useCallback(() => {
+        try {
+          const v = service && typeof service.getLocale === 'function' ? service.getLocale() : undefined;
+          const act = v && typeof v === 'object' ? (v.act || v.id || v.locale) : v;
+          return typeof act === 'string' ? act : '';
+        } catch { return ''; }
+      }, [service]);
+      const active = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+      const lang = String(active || '').toLowerCase().startsWith('en') ? 'en' : 'zh';
       return { lang, t: (k, vars) => {
-        let s = (I18N[lang] || I18N.zh)[k] ?? (I18N.zh[k] ?? k);
+        const table = I18N[lang] || I18N.zh;
+        let s = table[k];
+        if (s === undefined) s = I18N.zh[k];
+        if (s === undefined) return k;
         if (vars) for (const [a, b] of Object.entries(vars)) s = String(s).split('{' + a + '}').join(String(b));
         return s;
       }};
@@ -174,13 +197,56 @@ window.__ModuleLoader__.load({
       return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
     }
 
+    /**
+     * Stage windows. 'hour' is cumulative for the current day: it starts at the
+     * day's first operation and extends by whole hours, rounding any partial hour
+     * up (so 0–60 min counts as hour 1, 61–120 as hour 2, …). This is recomputed
+     * on every render tick, so it grows in real time.
+     */
+    function startOfDay(ts) {
+      const d = new Date(ts);
+      d.setHours(0, 0, 0, 0);
+      return d.getTime();
+    }
+    /**
+     * Cumulative hour bucket: count whole hours from the day's FIRST operation to
+     * now, rounding a partial hour up (0–60 min → 1, 61–120 → 2, …). The base is
+     * the first operation, not midnight — "今天运行了操作就从最开始的操作开始累计".
+     */
+    function hourSpan(firstTs, nowTs) {
+      return Math.max(1, Math.ceil((nowTs - firstTs) / 3600000));
+    }
     function selectStage(rows, stage, now) {
       if (stage === 'all') return rows.slice();
-      if (stage === 's3') return rows.slice(-3);
-      if (stage === 's10') return rows.slice(-10);
-      if (stage === 'week') return rows.filter(r => weekKey(r.ts) === weekKey(now));
-      if (stage === 'month') return rows.filter(r => monthKey(r.ts) === monthKey(now));
+      if (stage === 'day') {
+        const from = startOfDay(now);
+        return rows.filter(r => r.ts >= from && r.ts <= now);
+      }
+      if (stage === 'hour') {
+        const from = startOfDay(now);
+        const dayRows = rows.filter(r => r.ts >= from && r.ts <= now);
+        if (!dayRows.length) return [];
+        const first = dayRows[0].ts;
+        const until = first + hourSpan(first, now) * 3600000;
+        return dayRows.filter(r => r.ts <= until);
+      }
       return rows.slice();
+    }
+    /** Window description for the hour stage: the bucket number and elapsed time. */
+    function stageInfo(rows, stage, now) {
+      if (stage !== 'hour') return null;
+      const from = startOfDay(now);
+      const dayRows = rows.filter(r => r.ts >= from && r.ts <= now);
+      if (!dayRows.length) return { hours: 0, elapsedMs: 0 };
+      const first = dayRows[0].ts;
+      return { hours: hourSpan(first, now), elapsedMs: now - first };
+    }
+    function fmtDur(ms) {
+      if (!Number.isFinite(ms) || ms <= 0) return '0m';
+      const totalMin = Math.floor(ms / 60000);
+      const hh = Math.floor(totalMin / 60);
+      const mm = totalMin % 60;
+      return hh > 0 ? hh + 'h' + String(mm).padStart(2, '0') + 'm' : mm + 'm';
     }
 
     /**
@@ -255,6 +321,46 @@ window.__ModuleLoader__.load({
     }
 
     /* ------------------------------------------------------------------ view */
+    /** Bright, saturated colors for the per-operation mini radar. */
+    const MINI_COLORS = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#dc2626'];
+
+    /**
+     * Per-operation five-axis score. Every axis is decided by facts of THIS one
+     * operation, so the small radar answers "how good was this single action".
+     */
+    function scoreOne(r) {
+      const ok = r.status === 'ok';
+      const high = r.risk === 'high';
+      const hasWhere = !!(r.where && String(r.where).trim());
+      const hasDetail = !!(r.detail && String(r.detail).trim());
+      const isRead = /^(read|list|glob|grep|search|web_search|fetch|get)/i.test(String(r.what || ''));
+      return {
+        eff: ok ? (isRead ? 92 : 84) : 46,          // 执行效率: 成功且直接读取最高
+        info: hasWhere && hasDetail ? 90 : hasWhere || hasDetail ? 66 : 40, // 信息有效性
+        exec: ok ? 96 : 30,                          // 执行有效性
+        result: ok ? (r.reason ? 70 : 92) : 34,      // 结果有效性
+        risk: high ? 40 : ok ? 95 : 58               // 风险评估: 高风险直接压低
+      };
+    }
+
+    /** Tiny 5-axis radar (no labels) for one operation row. */
+    function MiniRadar({ scores }) {
+      const size = 34, c = 17, R = 13;
+      const pts = AXES.map((a, i) => {
+        const ang = -Math.PI / 2 + i * 2 * Math.PI / AXES.length;
+        const r = R * (scores[a] / 100);
+        return (c + r * Math.cos(ang)).toFixed(1) + ',' + (c + r * Math.sin(ang)).toFixed(1);
+      }).join(' ');
+      const ring = AXES.map((_, i) => {
+        const ang = -Math.PI / 2 + i * 2 * Math.PI / AXES.length;
+        return (c + R * Math.cos(ang)).toFixed(1) + ',' + (c + R * Math.sin(ang)).toFixed(1);
+      }).join(' ');
+      return h('svg', { width: size, height: size, viewBox: '0 0 ' + size + ' ' + size, style: { flex: '0 0 auto' }, 'aria-hidden': true },
+        h('polygon', { points: ring, fill: 'none', stroke: 'var(--dsw-alias-border-l1)', strokeWidth: 0.8 }),
+        h('polygon', { points: pts, fill: MINI_COLORS[0], fillOpacity: 0.38, stroke: MINI_COLORS[0], strokeWidth: 1.2 })
+      );
+    }
+
     function Radar({ axes, t }) {
       const size = 208, cx = 104, cy = 100, R = 70;
       const pts = AXES.map((a, i) => {
@@ -267,31 +373,66 @@ window.__ModuleLoader__.load({
         return (cx + R * f * Math.cos(ang)).toFixed(1) + ',' + (cy + R * f * Math.sin(ang)).toFixed(1);
       }).join(' ');
       return h('svg', { width: size, height: size, viewBox: '0 0 ' + size + ' ' + size, role: 'img', 'aria-label': t('radar') },
+        h('defs', null,
+          h('linearGradient', { id: 'dsh-or-radar-grad', x1: '0', y1: '0', x2: '1', y2: '1' },
+            h('stop', { offset: '0%', stopColor: '#2563eb', stopOpacity: 0.55 }),
+            h('stop', { offset: '60%', stopColor: '#7c3aed', stopOpacity: 0.45 }),
+            h('stop', { offset: '100%', stopColor: '#059669', stopOpacity: 0.4 })
+          )
+        ),
         [0.25, 0.5, 0.75, 1].map(f => h('polygon', { key: 'r' + f, points: ring(f), fill: 'none', stroke: 'var(--dsw-alias-border-l1)', strokeWidth: 1 })),
-        h('polygon', { points: pts.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' '), fill: 'var(--dsw-alias-brand-primary)', fillOpacity: .18, stroke: 'var(--dsw-alias-brand-primary)', strokeWidth: 2 }),
+        h('polygon', {
+          points: pts.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' '),
+          fill: 'url(#dsh-or-radar-grad)',
+          stroke: '#2563eb',
+          strokeWidth: 2.2,
+          strokeLinejoin: 'round'
+        }),
         ...pts.map(p => h('g', { key: p.a },
-          h('circle', { cx: p.x, cy: p.y, r: 3, fill: AXIS_COLORS[p.a] }),
-          h('text', { x: p.lx, y: p.ly, fontSize: 10, textAnchor: 'middle', fill: 'var(--dsw-alias-label-secondary)' }, t('axes.' + p.a)),
-          h('text', { x: p.lx, y: p.ly + 12, fontSize: 10, textAnchor: 'middle', fill: 'var(--dsw-alias-label-primary)' }, String(axes[p.a]))
+          h('circle', { cx: p.x, cy: p.y, r: 3.4, fill: MINI_COLORS[AXES.indexOf(p.a)], stroke: '#fff', strokeWidth: 1 }),
+          h('text', { x: p.lx, y: p.ly, fontSize: 10.5, fontWeight: 600, textAnchor: 'middle', fill: 'var(--dsw-alias-label-secondary)' }, t('axes.' + p.a)),
+          h('text', { x: p.lx, y: p.ly + 13, fontSize: 11, fontWeight: 700, textAnchor: 'middle', fill: MINI_COLORS[AXES.indexOf(p.a)] }, String(axes[p.a]))
         ))
       );
     }
 
-    function Card({ title, children, note }) {
-      return h('section', { style: { border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 8, padding: '10px 12px', margin: '8px 0', background: 'var(--dsw-alias-bg-layer-1)' } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 } },
-          h('span', { style: { width: 6, height: 6, borderRadius: 3, background: 'var(--dsw-alias-brand-primary)' } }),
-          h('span', { style: { fontWeight: 600, color: 'var(--dsw-alias-label-primary)' } }, title),
-          note ? h('span', { style: { marginLeft: 'auto', fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, note) : null
-        ),
-        children
+    function Card({ title, children, note, accent }) {
+      const bar = accent || 'linear-gradient(90deg,#2563eb,#7c3aed 55%,#059669)';
+      return h('section', {
+        style: {
+          border: '1px solid var(--dsw-alias-border-l2)',
+          borderRadius: 10,
+          margin: '10px 0',
+          background: 'var(--dsw-alias-bg-layer-1)',
+          boxShadow: '0 1px 2px rgba(15,23,42,.06), 0 4px 12px rgba(15,23,42,.04)',
+          overflow: 'hidden'
+        }
+      },
+        h('div', { style: { height: 2.5, background: bar } }),
+        h('div', { style: { padding: '10px 12px 12px' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, marginBottom: 9 } },
+            h('span', { style: { width: 7, height: 7, borderRadius: 4, background: bar, flex: '0 0 auto' } }),
+            h('span', { style: { fontWeight: 700, letterSpacing: .2, color: 'var(--dsw-alias-label-primary)' } }, title),
+            note ? h('span', {
+              style: {
+                marginLeft: 'auto', fontSize: 10, fontWeight: 600,
+                color: 'var(--dsw-alias-label-secondary)',
+                background: 'var(--dsw-alias-bg-layer-2)',
+                border: '1px solid var(--dsw-alias-border-l1)',
+                borderRadius: 999, padding: '1px 8px'
+              }
+            }, note) : null
+          ),
+          children
+        )
       );
     }
 
     function Panel(props) {
-      const { lang, t } = useLocale();
+      const ctx = props.ctx;
+      const { lang, t } = useLocale(ctx);
       const [records, setRecords] = useState(loadRecords);
-      const [stage, setStage] = useState(() => { try { return localStorage.getItem(PREF_KEY) || 'all'; } catch { return 'all'; } });
+      const [stage, setStage] = useState(() => { try { return localStorage.getItem(PREF_KEY) || 'day'; } catch { return 'day'; } });
       const [now, setNow] = useState(() => Date.now());
       const [tick, setTick] = useState(0);
       const [expanded, setExpanded] = useState(false);
@@ -392,6 +533,7 @@ window.__ModuleLoader__.load({
       const scored = useMemo(() => score(rows), [rows]);
       const facts = useMemo(() => factLines(scored, t), [scored, t]);
       const advises = useMemo(() => advise(rows), [rows]);
+      const hourInfo = useMemo(() => stageInfo(records, 'hour', now), [records, now]);
 
       const pickStage = useCallback(s => {
         setStage(s); try { localStorage.setItem(PREF_KEY, s); } catch {}
@@ -402,18 +544,55 @@ window.__ModuleLoader__.load({
       }, [t]);
 
       const seg = s => ({
-        border: '1px solid var(--dsw-alias-border-l1)',
-        borderRadius: 5,
-        padding: '3px 8px',
+        border: '1px solid ' + (stage === s ? 'transparent' : 'var(--dsw-alias-border-l1)'),
+        borderRadius: 999,
+        padding: '4px 12px',
         cursor: 'pointer',
         fontSize: 11,
-        background: stage === s ? 'var(--dsw-alias-button-primary-fill)' : 'var(--dsw-alias-bg-layer-2)',
-        color: stage === s ? 'var(--dsw-alias-label-primary-foreground)' : 'var(--dsw-alias-label-secondary)'
+        fontWeight: stage === s ? 700 : 500,
+        transition: 'all .16s ease',
+        background: stage === s
+          ? 'linear-gradient(90deg,#2563eb,#7c3aed)'
+          : 'var(--dsw-alias-bg-layer-2)',
+        color: stage === s ? '#fff' : 'var(--dsw-alias-label-secondary)',
+        boxShadow: stage === s ? '0 2px 8px rgba(37,99,235,.35)' : 'none'
       });
 
-      return h('div', { style: { fontSize: 12, lineHeight: 1.55, color: 'var(--dsw-alias-label-primary)' } },
-        h('div', { style: { fontWeight: 700, fontSize: 14, marginBottom: 2 } }, t('title')),
-        h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', marginBottom: 6 } }, t('subtitle')),
+      // Root is a scroll container: the sidebar gives the panel a bounded height,
+      // and without overflow the last card is clipped at the bottom edge.
+      return h('div', {
+        style: {
+          fontSize: 12, lineHeight: 1.55,
+          color: 'var(--dsw-alias-label-primary)',
+          height: '100%',
+          boxSizing: 'border-box',
+          overflowY: 'auto',
+          overflowX: 'hidden',
+          paddingRight: 4,
+          scrollbarWidth: 'thin'
+        }
+      },
+        h('div', {
+          style: {
+            display: 'flex', alignItems: 'center', gap: 8,
+            padding: '9px 11px', marginBottom: 8,
+            borderRadius: 10,
+            background: 'linear-gradient(135deg,rgba(37,99,235,.14),rgba(124,58,237,.12) 55%,rgba(5,150,105,.10))',
+            border: '1px solid var(--dsw-alias-border-l1)'
+          }
+        },
+          h('span', {
+            style: {
+              width: 22, height: 22, borderRadius: 7, flex: '0 0 auto',
+              background: 'linear-gradient(135deg,#2563eb,#7c3aed)',
+              boxShadow: '0 2px 6px rgba(37,99,235,.35)'
+            }
+          }),
+          h('div', { style: { minWidth: 0 } },
+            h('div', { style: { fontWeight: 800, fontSize: 14, letterSpacing: .2, color: 'var(--dsw-alias-label-primary)' } }, t('title')),
+            h('div', { style: { fontSize: 10.5, color: 'var(--dsw-alias-label-tertiary)' } }, t('subtitle'))
+          )
+        ),
 
         // Warning banner only when the Host could not supply operations.
         remote.warning !== '' && !remote.loading
@@ -447,9 +626,13 @@ window.__ModuleLoader__.load({
 
         h(Card, { title: t('stage'), note: t('count', { n: rows.length }) },
           h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } },
-            ['s3', 's10', 'week', 'month', 'all'].map(s => h('button', { key: s, type: 'button', style: seg(s), onClick: () => pickStage(s) }, t('stages.' + s))),
+            ['hour', 'day', 'all'].map(s => h('button', { key: s, type: 'button', style: seg(s), onClick: () => pickStage(s) }, t('stages.' + s))),
             h('button', { type: 'button', style: { marginLeft: 'auto', fontSize: 10, cursor: 'pointer', border: 'none', background: 'none', color: 'var(--dsw-alias-brand-primary)' }, onClick: () => { setNow(Date.now()); setTick(v => v + 1); } }, t('refresh'))
-          )
+          ),
+          hourInfo && hourInfo.hours > 0
+            ? h('div', { style: { marginTop: 7, fontSize: 10, color: 'var(--dsw-alias-label-secondary)' } },
+                t('hourInfo', { h: hourInfo.hours, d: fmtDur(hourInfo.elapsedMs) }))
+            : null
         ),
 
         h(Card, { title: t('summary') },
@@ -483,14 +666,24 @@ window.__ModuleLoader__.load({
           rows.length === 0
             ? h('div', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('empty'))
             : h('div', null,
-                rows.slice().reverse().slice(0, expanded ? rows.length : LIST_PAGE).map(r => h('div', { key: r.key, style: { borderTop: '1px solid var(--dsw-alias-border-l1)', padding: '5px 0' } },
-                  h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, fmtTime(r.ts) + (r.where ? ' · ' + r.where : '')),
-                  h('div', null,
-                    r.what,
-                    r.detail ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, r.detail) : null,
-                    h('span', { style: { marginLeft: 6, fontSize: 10, color: r.status === 'ok' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, r.status === 'ok' ? '● ' + t('ok') : '● ' + t('fail')),
-                    r.status === 'fail' && r.reason ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-error-primary)' } }, '（' + r.reason + '）') : null,
-                    r.risk === 'high' ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-warn-primary)' } }, '▲ ' + t('riskHigh')) : null
+                rows.slice().reverse().slice(0, expanded ? rows.length : LIST_PAGE).map(r => h('div', {
+                  key: r.key,
+                  style: {
+                    display: 'flex', alignItems: 'center', gap: 8,
+                    borderTop: '1px solid var(--dsw-alias-border-l1)',
+                    padding: '6px 0'
+                  }
+                },
+                  h(MiniRadar, { scores: scoreOne(r) }),
+                  h('div', { style: { minWidth: 0, flex: 1 } },
+                    h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, fmtTime(r.ts) + (r.where ? ' · ' + r.where : '')),
+                    h('div', null,
+                      h('span', { style: { fontWeight: 600 } }, r.what),
+                      r.detail ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, r.detail) : null,
+                      h('span', { style: { marginLeft: 6, fontSize: 10, color: r.status === 'ok' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, r.status === 'ok' ? '● ' + t('ok') : '● ' + t('fail')),
+                      r.status === 'fail' && r.reason ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-error-primary)' } }, '（' + r.reason + '）') : null,
+                      r.risk === 'high' ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-warn-primary)' } }, '▲ ' + t('riskHigh')) : null
+                    )
                   )
                 )),
                 rows.length > LIST_PAGE ? h('button', {
