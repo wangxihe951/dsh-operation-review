@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const { useCallback, useEffect, useMemo, useState, useSyncExternalStore } = React;
+    const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React;
 
     const ID = 'dsh-operation-review';
     const LS_KEY = ID + '.records.v1';
@@ -29,6 +29,10 @@ window.__ModuleLoader__.load({
           title: '最近操作',
           hide: '隐藏挂件',
           avg: '均分 {n}'
+        },
+        toolKinds: {
+          shell: '命令', read: '读取', search: '检索', edit: '修改',
+          web: '联网', job: '任务', skill: '技能', agent: '代理', other: '操作'
         },
         summary: '摘要',
         radar: '五维评价',
@@ -84,6 +88,10 @@ window.__ModuleLoader__.load({
           title: 'Latest operation',
           hide: 'Hide widget',
           avg: 'avg {n}'
+        },
+        toolKinds: {
+          shell: 'Shell', read: 'Read', search: 'Search', edit: 'Edit',
+          web: 'Web', job: 'Job', skill: 'Skill', agent: 'Agent', other: 'Op'
         },
         summary: 'Summary',
         radar: 'Five-axis review',
@@ -338,6 +346,48 @@ window.__ModuleLoader__.load({
     const MINI_COLORS = ['#2563eb', '#7c3aed', '#059669', '#d97706', '#dc2626'];
 
     /**
+     * Tool names arrive in English (`ops_bash`, `read`, `web_search`, …). Map each
+     * to a localized category, a colour and a glyph so the row reads visually
+     * instead of as an identifier. Unknown tools keep their name with a neutral
+     * chip, never an empty label.
+     */
+    const TOOL_KINDS = [
+      { key: 'shell', re: /^(ops_bash|bash|shell|pwsh|powershell|terminal|exec)/i, color: '#0ea5e9', glyph: '❯' },
+      { key: 'read', re: /^(read|view|cat|inspect|stat|glob|list)/i, color: '#10b981', glyph: '◫' },
+      { key: 'search', re: /^(grep|search|find|query)/i, color: '#8b5cf6', glyph: '⌕' },
+      { key: 'edit', re: /^(edit|write|apply|patch|create|move|copy|delete|remove)/i, color: '#f59e0b', glyph: '✎' },
+      { key: 'web', re: /^(web_|fetch|research|http|url|browser)/i, color: '#ec4899', glyph: '◍' },
+      { key: 'job', re: /^job_/i, color: '#6366f1', glyph: '⏱' },
+      { key: 'skill', re: /^skill/i, color: '#14b8a6', glyph: '✦' },
+      { key: 'agent', re: /^(subagent|agent|spawn)/i, color: '#a855f7', glyph: '⚙' }
+    ];
+    function toolKind(name) {
+      const n = String(name || '');
+      for (const k of TOOL_KINDS) if (k.re.test(n)) return k;
+      return { key: 'other', color: '#64748b', glyph: '•' };
+    }
+    /** One chip: coloured glyph + localized category; raw name stays as a hint. */
+    function ToolChip({ name, t, small }) {
+      const k = toolKind(name);
+      const label = t('toolKinds.' + k.key);
+      return h('span', {
+        title: String(name || ''),
+        style: {
+          display: 'inline-flex', alignItems: 'center', gap: 4,
+          padding: small ? '0 6px' : '1px 8px',
+          borderRadius: 999,
+          fontSize: small ? 9.5 : 10.5,
+          fontWeight: 700,
+          lineHeight: small ? '16px' : '18px',
+          color: '#fff',
+          background: k.color,
+          boxShadow: '0 1px 3px ' + k.color + '55',
+          whiteSpace: 'nowrap'
+        }
+      }, h('span', { style: { fontSize: small ? 9 : 10, opacity: .95 } }, k.glyph), label);
+    }
+
+    /**
      * Per-operation five-axis score. Every axis is decided by facts of THIS one
      * operation, so the small radar answers "how good was this single action".
      */
@@ -506,56 +556,141 @@ window.__ModuleLoader__.load({
       }, []);
       const remote = useOps(pickedId, tick);
       const last = remote.ops.length ? remote.ops[remote.ops.length - 1] : undefined;
+
+      // Draggable: position is absolute (left/top) and persisted; defaults to the
+      // bottom-right seat, measured once the widget mounts.
+      const POS_KEY = ID + '.widgetPos';
+      const [pos, setPos] = useState(() => {
+        try {
+          const raw = localStorage.getItem(POS_KEY);
+          if (raw) {
+            const p = JSON.parse(raw);
+            if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) return { x: p.x, y: p.y };
+          }
+        } catch {}
+        return null;
+      });
+      const dragRef = useRef(null);
+      const movedRef = useRef(false);
+      useEffect(() => {
+        if (pos !== null) return;
+        const w = 196, h = 132;
+        setPos({ x: Math.max(8, window.innerWidth - w - 16), y: Math.max(8, window.innerHeight - h - 96) });
+      }, [pos]);
+
       if (hidden || last === undefined) return null;
       const scores = scoreOne(last);
       const avg = Math.round(AXES.reduce((s, a) => s + scores[a], 0) / AXES.length);
-      const close = () => {
+      const kind = toolKind(last.what);
+
+      const onDown = (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        const base = pos || { x: 0, y: 0 };
+        dragRef.current = { dx: e.clientX - base.x, dy: e.clientY - base.y };
+        movedRef.current = false;
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+      };
+      const onMove = (e) => {
+        if (dragRef.current === null) return;
+        const nx = e.clientX - dragRef.current.dx;
+        const ny = e.clientY - dragRef.current.dy;
+        if (Math.abs(nx - (pos ? pos.x : nx)) > 2 || Math.abs(ny - (pos ? pos.y : ny)) > 2) movedRef.current = true;
+        const w = 196, h = 132;
+        setPos({
+          x: Math.max(4, Math.min(window.innerWidth - w - 4, nx)),
+          y: Math.max(4, Math.min(window.innerHeight - h - 4, ny))
+        });
+      };
+      const onUp = () => {
+        if (dragRef.current === null) return;
+        dragRef.current = null;
+        if (movedRef.current) {
+          try { if (pos) localStorage.setItem(POS_KEY, JSON.stringify(pos)); } catch {}
+        }
+      };
+      const close = (e) => {
+        e.stopPropagation();
         setHidden(true);
         try { localStorage.setItem(ID + '.widgetHidden', '1'); } catch {}
       };
+
       return h('div', {
+        onPointerDown: onDown,
+        onPointerMove: onMove,
+        onPointerUp: onUp,
+        onPointerCancel: onUp,
         style: {
-          position: 'fixed', right: 16, bottom: 96, zIndex: 60,
-          width: 188, padding: '9px 10px 10px',
+          position: 'fixed',
+          left: pos ? pos.x : 16,
+          top: pos ? pos.y : 96,
+          zIndex: 60,
+          width: 196,
+          padding: '9px 10px 10px',
           borderRadius: 14,
-          border: '1px solid rgba(37,99,235,.35)',
+          border: '1px solid ' + kind.color + '66',
           background: 'linear-gradient(160deg, rgba(37,99,235,.16), rgba(124,58,237,.14) 60%, rgba(5,150,105,.12))',
           backdropFilter: 'blur(12px) saturate(160%)',
           WebkitBackdropFilter: 'blur(12px) saturate(160%)',
           boxShadow: '0 6px 22px rgba(15,23,42,.18)',
           color: 'var(--dsw-alias-label-primary)',
-          fontFamily: 'inherit'
+          fontFamily: 'inherit',
+          cursor: dragRef.current === null ? 'grab' : 'grabbing',
+          userSelect: 'none',
+          touchAction: 'none'
         }
       },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 } },
           h('span', {
             style: {
               width: 8, height: 8, borderRadius: 4,
               background: last.status === 'ok' ? '#059669' : '#dc2626',
-              boxShadow: '0 0 0 3px rgba(5,150,105,.16)'
+              boxShadow: '0 0 0 3px ' + (last.status === 'ok' ? 'rgba(5,150,105,.16)' : 'rgba(220,38,38,.16)')
             }
           }),
           h('span', { style: { fontSize: 10.5, fontWeight: 700, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, t('widget.title')),
           h('span', {
-            style: { fontSize: 13, fontWeight: 800, color: '#2563eb', cursor: 'pointer', lineHeight: 1, padding: '0 2px' },
+            style: { fontSize: 13, fontWeight: 800, color: '#64748b', cursor: 'pointer', lineHeight: 1, padding: '0 2px' },
             onClick: close,
             role: 'button',
             title: t('widget.hide')
           }, '×')
         ),
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h(Radar, { axes: scores, t, size: 96, compact: true }),
+          h(Radar, { axes: scores, t, size: 92, compact: true }),
           h('div', { style: { minWidth: 0, flex: 1 } },
-            h('div', { style: { fontSize: 11, fontWeight: 700, marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, last.what),
-            h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } },
-              (last.status === 'ok' ? t('ok') : t('fail')) + (last.risk === 'high' ? ' · ' + t('riskHigh') : '')
+            // Visual category chip instead of the raw English tool name.
+            h('div', { style: { marginBottom: 4 } }, h(ToolChip, { name: last.what, t })),
+            h('div', { style: { fontSize: 9.5, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } },
+              (last.status === 'ok' ? '● ' + t('ok') : '● ' + t('fail')) + (last.risk === 'high' ? '  ▲ ' + t('riskHigh') : '')
             ),
-            h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, t('widget.avg', { n: avg }))
+            // Average as a small filled bar so the number is readable at a glance.
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 5 } },
+              h('div', {
+                style: {
+                  position: 'relative', flex: 1, height: 5, borderRadius: 3,
+                  background: 'rgba(100,116,139,.22)', overflow: 'hidden'
+                }
+              },
+                h('div', {
+                  style: {
+                    position: 'absolute', left: 0, top: 0, bottom: 0,
+                    width: Math.max(4, avg) + '%',
+                    borderRadius: 3,
+                    background: avg >= 80 ? 'linear-gradient(90deg,#059669,#10b981)'
+                      : avg >= 60 ? 'linear-gradient(90deg,#d97706,#f59e0b)'
+                      : 'linear-gradient(90deg,#dc2626,#ef4444)'
+                  }
+                })
+              ),
+              h('span', { style: { fontSize: 10, fontWeight: 800, color: 'var(--dsw-alias-label-primary)' } }, String(avg))
+            )
           )
         ),
-        last.where
-          ? h('div', { style: { marginTop: 4, fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, last.where)
-          : null
+        h('div', { style: { marginTop: 5, display: 'flex', alignItems: 'center', gap: 4 } },
+          h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 } },
+            last.where || String(last.what || '')),
+          h('span', { style: { fontSize: 8.5, color: 'var(--dsw-alias-label-dimmed)', flex: '0 0 auto' } }, '⠿')
+        )
       );
     }
 
@@ -779,7 +914,7 @@ window.__ModuleLoader__.load({
                   h('div', { style: { minWidth: 0, flex: 1 } },
                     h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, fmtTime(r.ts) + (r.where ? ' · ' + r.where : '')),
                     h('div', null,
-                      h('span', { style: { fontWeight: 600 } }, r.what),
+                      h(ToolChip, { name: r.what, t, small: true }),
                       r.detail ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, r.detail) : null,
                       h('span', { style: { marginLeft: 6, fontSize: 10, color: r.status === 'ok' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-error-primary)' } }, r.status === 'ok' ? '● ' + t('ok') : '● ' + t('fail')),
                       r.status === 'fail' && r.reason ? h('span', { style: { marginLeft: 6, fontSize: 10, color: 'var(--dsw-alias-state-error-primary)' } }, '（' + r.reason + '）') : null,
