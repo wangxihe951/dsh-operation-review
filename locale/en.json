@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Operation review",
+    "description": "Read-only journal of tool calls in the session, with a five-axis radar chart and combined assessment at five stages: every 3, every 10, weekly, monthly and all."
+  }
+}
