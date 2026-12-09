@@ -425,6 +425,7 @@ window.__ModuleLoader__.load({
       }, []);
 
       // Resolve the current session through the real sessions service.
+      // `ctx` comes from the apply closure; the host's props may not carry it.
       const ctx = props.ctx;
       const sessions = safeService(ctx, 'sessions');
       const providedId = (typeof props.sessionId === 'string' && props.sessionId)
@@ -573,20 +574,43 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /* ------------------------------------------------------------------- icon */
+    // sidebar.panellist renders an icon per row and passes only `size`.
+    // The panel body lives in the root-scoped `main` keyed slot (see README):
+    // "The same id addresses the component registered in the layout's
+    // root-scoped main keyed slot; selecting a missing main entry throws."
+    function Icon(props) {
+      const size = typeof props.size === 'number' ? props.size : 16;
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16',
+        'aria-hidden': true,
+        style: { display: 'block', pointerEvents: 'none' }
+      },
+        h('polygon', { points: '8,1.6 14.4,5.2 14.4,10.8 8,14.4 1.6,10.8 1.6,5.2', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2, strokeOpacity: 0.55 }),
+        h('polygon', { points: '8,4.4 11.9,6.6 10.5,11 5.7,11.4 4.1,7', fill: 'currentColor', fillOpacity: 0.35, stroke: 'currentColor', strokeWidth: 1 })
+      );
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
-        // Real signature verified against dsh-context in this profile:
-        // slots.register({ name, id, order, label, locale }, (props) => ReactElement).
-        // Registration is disposed automatically when the owning declaration
-        // collapses; no manual effect/disposer is added.
+        // 1) Panel body in the layout's root-scoped `main` slot, keyed by the
+        //    same id the sidebar row uses.
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: ID,
+          locale: I18N
+        }, (props) => h(Panel, { ...(props || {}), ctx })));
+
+        // 2) Sidebar row: icon + label. Registration is disposed with the
+        //    owning declaration, so no manual disposer is added.
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: ID,
           order: 60,
           label: () => I18N.zh.title,
           locale: I18N
-        }, (props) => h(Panel, { ...(props || {}), ctx })));
+        }, (props) => h(Icon, props || {})));
       }
     };
   }
