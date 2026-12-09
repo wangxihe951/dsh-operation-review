@@ -3,8 +3,8 @@
 仓库已在本机工作区就绪：
 
 - 目录：`C:\Users\王玺贺\Documents\deepseek-harness\default-workspace\dsh-operation-review`
-- 本地最新提交：`09e2c12b65677ef8b30d65561ab3855e5db3e83b`（v1.1.0，接入真实会话工具调用事件源；工作区干净）
-- 历史提交：`430b6b7`（v1.0.0）、`285aa26`（推送说明）
+- 本地最新提交：`564495c`（v1.2.0，真实 tool/result 失败字段、参数级风险判定、双语事实渲染、增量合并）
+- 历史提交：`e23584b`（v1.1.0 + 免 pnpm 安装器）、`a94e741`、`09e2c12`、`285aa26`、`430b6b7`
 - 本地分支：`master`
 - remote 已配置：`origin = https://github.com/wangxihe951/dsh-operation-review.git`
 
