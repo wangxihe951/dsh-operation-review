@@ -416,8 +416,16 @@ export function apply(ctx) {
     return cached;
   };
 
-  ctx.on('agent/created', (agent) => {
+  /**
+   * `agent/created` is dispatched as a payload object — the source reads
+   * `ctx.serial(carrier, "agent/created", { agent, source })` — so the listener
+   * receives `{ agent, source }`, not the agent itself. Reading `payload.ctx`
+   * directly (or treating the payload as the agent) yields undefined and the
+   * registration silently never happens. Accept both shapes for safety.
+   */
+  ctx.on('agent/created', (payload) => {
     try {
+      const agent = payload && payload.agent ? payload.agent : payload;
       const agentCtx = agent && agent.ctx;
       if (!agentCtx || typeof agentCtx.inject !== 'function') return;
       agentCtx.inject(['systemPrompt'], (c) => {
