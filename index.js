@@ -394,27 +394,42 @@ export function apply(ctx) {
    * repeated on every model step. `order` is well after the first-party guidance
    * and before the deployment suffix, which is what "low priority" means here.
    */
-  ctx.inject(['systemPrompt'], (c) => {
-    const prompt = c.get('systemPrompt');
-    if (!prompt || typeof prompt.section !== 'function' || typeof prompt.variable !== 'function') return;
+  /**
+   * Prompt contribution. `systemPrompt` is an agent-scoped service — the agent
+   * loop reads it as `loopCtx.systemPrompt` — so a plugin-level `ctx.inject` can
+   * never see it and would silently do nothing. The section must therefore be
+   * registered inside each agent's own scope, which is what `agent/created`
+   * provides. This plugin loads before any Session exists, so every agent passes
+   * through here.
+   *
+   * The brief itself is cached process-wide for a few seconds: several agents
+   * reading it in the same window must not each decompress a Session log.
+   */
+  let cached = '';
+  let cachedAt = 0;
+  const readBrief = () => {
+    const now = Date.now();
+    if (now - cachedAt > 15000) {
+      cached = buildBrief();
+      cachedAt = now;
+    }
+    return cached;
+  };
 
-    let cached = '';
-    let cachedAt = 0;
-    const readBrief = () => {
-      const now = Date.now();
-      if (now - cachedAt > 15000) {
-        cached = buildBrief();
-        cachedAt = now;
-      }
-      return cached;
-    };
-
-    c.effect(() => prompt.section({
-      name: 'session:operation-review',
-      order: 9000,
-      text: '{{dsh_operation_review_brief}}'
-    }), 'dsh-operation-review: prompt section');
-
-    c.effect(() => prompt.variable('dsh_operation_review_brief', readBrief), 'dsh-operation-review: prompt variable');
+  ctx.on('agent/created', (agent) => {
+    try {
+      const agentCtx = agent && agent.ctx;
+      if (!agentCtx || typeof agentCtx.inject !== 'function') return;
+      agentCtx.inject(['systemPrompt'], (c) => {
+        const prompt = c.get('systemPrompt');
+        if (!prompt || typeof prompt.section !== 'function' || typeof prompt.variable !== 'function') return;
+        c.effect(() => prompt.section({
+          name: 'session:operation-review',
+          order: 9000,
+          text: '[操作复盘] {{dsh_operation_review_brief}}'
+        }), 'dsh-operation-review: prompt section');
+        c.effect(() => prompt.variable('dsh_operation_review_brief', readBrief), 'dsh-operation-review: prompt variable');
+      });
+    } catch { /* a prompt failure must never break the agent */ }
   });
 }
