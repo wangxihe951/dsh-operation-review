@@ -29,6 +29,10 @@ function dshHome() {
   return path.join(os.homedir(), '.dsh');
 }
 
+function fileSize(file) {
+  try { return fs.statSync(file).size; } catch { return 0; }
+}
+
 /**
  * Sessions found on disk. Deliberately does NOT reimplement the workspace
  * directory encoding: it scans `<dsh>/sessions/<workspace>/session-<id>/` and
@@ -71,7 +75,7 @@ function diskSessions() {
           continue;
         }
       }
-      out.push({ id, file, updatedAt: mtime, workspace: ws.name });
+      out.push({ id, file, updatedAt: mtime, workspace: ws.name, size: fileSize(file) });
     }
   }
   out.sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
@@ -270,7 +274,7 @@ function median(arr) {
   return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
 }
 
-function computeStatus(events, ops) {
+function computeStatus(events, ops, disk) {
   const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
 
   // Tool latency: tool/call -> its matching tool/result, in milliseconds.
@@ -307,8 +311,28 @@ function computeStatus(events, ops) {
   const n = ops.length;
   const okRate = n ? ops.filter(o => o.status === 'ok').length / n : 0;
 
-  // Context pressure: how much history this Session is carrying.
+  // Context pressure. The score follows THIS Session, because that is the only
+  // history a model step carries — other Sessions never enter this context, so
+  // charging this one for them would be wrong. The fleet figures below are shown
+  // alongside so the overall load on this DSH is still visible.
   const ctxEvents = events.length;
+
+  let sessionsTotal = 0;
+  let totalMB = 0;
+  let longestMB = 0;
+  try {
+    const fleet = Array.isArray(disk) ? disk : diskSessions();
+    sessionsTotal = fleet.length;
+    let totalBytes = 0;
+    let longestBytes = 0;
+    for (const d of fleet) {
+      const s = Number(d.size) || 0;
+      totalBytes += s;
+      if (s > longestBytes) longestBytes = s;
+    }
+    totalMB = Math.round((totalBytes / 1048576) * 10) / 10;
+    longestMB = Math.round((longestBytes / 1048576) * 10) / 10;
+  } catch { /* fleet figures stay zero */ }
 
   let rssMB = 0;
   try {
@@ -337,6 +361,7 @@ function computeStatus(events, ops) {
       speedMs, opsPerMin,
       okRate: Math.round(okRate * 1000) / 10,
       ctxEvents, rssMB,
+      sessionsTotal, totalMB, longestMB,
       samples: durations.length
     },
     reference: SPEED_REF,
@@ -470,7 +495,7 @@ export function apply(ctx) {
           sessionId: pickId === undefined ? null : pickId,
           ops,
           source,
-          status: computeStatus(pickedEvents, ops),
+          status: computeStatus(pickedEvents, ops, disk),
           warning
         });
       } catch (e) {

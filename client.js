@@ -59,9 +59,11 @@ window.__ModuleLoader__.load({
             speed: '中位 {ms}ms · 行业 p50 {ref}ms',
             throughput: '{n} 次/分',
             stability: '{p}% 成功',
-            context: '{n} 条事件',
+            context: '当前 {n} 条事件',
             resource: '{mb} MB 内存'
           },
+          fleet: '这台 DSH 共 {sessions} 个会话、合计 {total} MB，最长 {longest} MB；它们不进入当前对话，因此不计入评分。',
+          fleetNote: '评分只按当前会话算——其他会话的历史不会进入模型上下文。',
           verdict: { better: '优于行业', even: '接近行业', worse: '低于行业', na: '—' },
           band: { light: '轻', mid: '中', heavy: '重', slow: '偏慢', ok: '正常', fast: '较快' },
           ref: '对照基准：Tangle 沙箱实测 {runs} 次（{window}），首条命令 p50 {p50}ms / p95 {p95}ms。仅作量级参考——机型、模型与任务不同，不能直接等同。除响应速度外，其余四维无公开同类基准，显示的是绝对量与经验分档。',
@@ -164,9 +166,11 @@ window.__ModuleLoader__.load({
             speed: 'median {ms}ms · industry p50 {ref}ms',
             throughput: '{n} ops/min',
             stability: '{p}% success',
-            context: '{n} events',
+            context: 'current Session: {n} events',
             resource: '{mb} MB RSS'
           },
+          fleet: 'This DSH holds {sessions} Sessions, {total} MB total, largest {longest} MB; they never enter this conversation, so they are not scored.',
+          fleetNote: 'The score is per-Session: history from other Sessions does not enter the model context.',
           verdict: { better: 'faster than industry', even: 'near industry', worse: 'slower than industry', na: '—' },
           band: { light: 'light', mid: 'medium', heavy: 'heavy', slow: 'slow', ok: 'normal', fast: 'fast' },
           ref: 'Reference: Tangle sandbox benchmark, {runs} production runs ({window}); first command p50 {p50}ms / p95 {p95}ms. Scale reference only — hosts, models and workloads differ. The other four axes have no public counterpart; they show absolute values on an empirical band.',
@@ -808,6 +812,22 @@ window.__ModuleLoader__.load({
             );
           })
         ),
+        h('div', {
+          style: {
+            marginTop: 6, fontSize: 9, lineHeight: 1.5,
+            color: 'var(--dsw-alias-label-tertiary)'
+          }
+        }, t('status.fleet', {
+          sessions: m.sessionsTotal || 0,
+          total: m.totalMB || 0,
+          longest: m.longestMB || 0
+        })),
+        h('div', {
+          style: {
+            marginTop: 4, fontSize: 9, lineHeight: 1.5,
+            color: 'var(--dsw-alias-label-dimmed)'
+          }
+        }, t('status.fleetNote')),
         h('div', {
           style: {
             marginTop: 8, fontSize: 9, lineHeight: 1.5,
