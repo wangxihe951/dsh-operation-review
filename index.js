@@ -227,14 +227,18 @@ const GRADES = [
   { key: 'C', min: 60 }, { key: 'D', min: 45 }, { key: 'E', min: -1 }
 ];
 
-function scoreOne(r) {
+function scoreOne(r, prev) {
   const ok = r.status === 'ok';
   const high = r.risk === 'high';
   const hasWhere = !!(r.where && String(r.where).trim());
   const hasDetail = !!(r.detail && String(r.detail).trim());
-  const isRead = /^(read|list|glob|grep|search|web_search|fetch|get)/i.test(String(r.what || ''));
+  // "一次做对" and "成功率" used to measure nearly the same thing. Now eff is
+  // about getting there WITHOUT a retry: the previous operation failing with the
+  // same tool is the observable trace of a second attempt. Single-row callers
+  // (widget, mini radar) have no neighbour, so they assume no retry.
+  const retried = !!(prev && prev.what === r.what && prev.status !== 'ok');
   return {
-    eff: ok ? (isRead ? 92 : 84) : 46,
+    eff: ok ? (retried ? 55 : 90) : 40,
     info: hasWhere && hasDetail ? 90 : hasWhere || hasDetail ? 66 : 40,
     exec: ok ? 96 : 30,
     result: ok ? (r.reason ? 70 : 92) : 34,
@@ -423,7 +427,7 @@ async function analyzeSessionFresh(entry) {
     if (n === 0) {
       result = { ...base, ops: 0, ok: 0, events: events.length, grade: null, score: null, axes: null, speedMs: 0, opsPerMin: 0, diag };
     } else {
-      const perOp = ops.map(scoreOne);
+      const perOp = ops.map((o, i) => scoreOne(o, ops[i - 1]));
       const avg = k => Math.round(perOp.reduce((s, x) => s + x[k], 0) / n);
       const axes = { eff: avg('eff'), info: avg('info'), exec: avg('exec'), result: avg('result'), risk: avg('risk') };
       const g = gradeOf(axes);
@@ -796,7 +800,7 @@ function buildBrief(events) {
     const ok = ops.filter(o => o.status === 'ok').length;
     const fail = n - ok;
     const high = ops.filter(o => o.risk === 'high').length;
-    const perOp = ops.map(scoreOne);
+    const perOp = ops.map((o, i) => scoreOne(o, ops[i - 1]));
     const avg = k => Math.round(perOp.reduce((s, x) => s + x[k], 0) / n);
     const grade = gradeOf({ eff: avg('eff'), info: avg('info'), exec: avg('exec'), result: avg('result'), risk: avg('risk') });
     // Mistake list: the same slip twice is one lesson, so group by tool + cause

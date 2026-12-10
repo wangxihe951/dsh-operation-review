@@ -41,7 +41,7 @@ window.__ModuleLoader__.load({
           axesTitle: '五维含义与单条打分依据',
           aggregate: '面板显示的是当前阶段内所有操作单条得分的平均值，与右上角挂件用的是同一套规则；挂件只显示最近一条操作。五个维度都是分数越高越好，风险维度高分表示越安全。',
           axisDesc: {
-            eff: '动作是否顺利走完：读操作成功 92、写操作成功 84、失败 46。',
+            eff: '是否一次做对：没重试的成功 90，重试后才成功 55，失败 40。',
             info: '记录里是否写清了操作对象和参数：两者都有 90，只有其一 66，都没有 40。',
             exec: '是否成功：成功 96，失败 30。',
             result: '结果是否干净：成功且无附加错误码 92，成功但带错误码 70，失败 34。',
@@ -107,7 +107,7 @@ window.__ModuleLoader__.load({
         advice: '结合式评鉴',
         empty: '暂无可记录的操作。工具调用发生后会出现在这里。',
         noData: '该阶段还没有足够的操作记录。',
-        axes: { eff: '执行效率', info: '记录完整度', exec: '执行成功率', result: '结果干净度', risk: '风险控制' },
+        axes: { eff: '一次做对率', info: '记录完整度', exec: '执行成功率', result: '结果干净度', risk: '风险控制' },
         recordTime: '时间', recordWhere: '位置', recordWhat: '操作', recordResult: '操作记录',
         ok: '成功', fail: '失败', riskHigh: '高风险',
         count: '共 {n} 条操作',
@@ -168,7 +168,7 @@ window.__ModuleLoader__.load({
           axesTitle: 'What each axis means, and how one operation is scored',
           aggregate: 'The panel shows the mean of the per-operation scores for the current stage, using the same rules as the widget in the corner; the widget only shows the latest operation. A higher score is better on all five axes, so a high risk score means safer.',
           axisDesc: {
-            eff: 'Whether the action ran smoothly: a successful read 92, a successful write 84, a failure 46.',
+            eff: 'Whether it worked first time: success with no retry 90, success only after a retry 55, failure 40.',
             info: 'Whether the record states what was acted on and with what arguments: both 90, one 66, neither 40.',
             exec: 'Whether it succeeded: success 96, failure 30.',
             result: 'Whether the outcome is clean: success with no extra error code 92, success with one 70, failure 34.',
@@ -234,7 +234,7 @@ window.__ModuleLoader__.load({
         advice: 'Combined assessment',
         empty: 'No operations to record yet. Tool calls will appear here.',
         noData: 'Not enough operations in this stage yet.',
-        axes: { eff: 'Efficiency', info: 'Record completeness', exec: 'Success rate', result: 'Result cleanliness', risk: 'Risk control' },
+        axes: { eff: 'First-try rate', info: 'Record completeness', exec: 'Success rate', result: 'Result cleanliness', risk: 'Risk control' },
         recordTime: 'Time', recordWhere: 'Where', recordWhat: 'Operation', recordResult: 'Operations',
         ok: 'ok', fail: 'failed', riskHigh: 'high risk',
         count: '{n} operations',
@@ -371,7 +371,7 @@ window.__ModuleLoader__.load({
       return { score, key: g.key, color: g.color, bg: g.bg, label: g.label };
     }
     /** Axis short labels for compact radars (one character per axis). */
-    const AXIS_SHORT = { eff: '效', info: '全', exec: '成', result: '净', risk: '险' };
+    const AXIS_SHORT = { eff: '对', info: '全', exec: '成', result: '净', risk: '险' };
     const AXIS_COLORS = {
       eff: 'var(--dsw-alias-brand-primary)',
       info: 'var(--dsw-alias-state-business-primary)',
@@ -475,7 +475,7 @@ window.__ModuleLoader__.load({
       // axis means. Previously the aggregate used its own formulas and the risk
       // axis subtracted 20 per high-risk operation, which clamps to 0 once a
       // session holds five of them while a safe latest row still read 95.
-      const perOpScores = rows.map(r => scoreOne(r));
+      const perOpScores = rows.map((r, i) => scoreOne(r, rows[i - 1]));
       const avg = k => Math.round(perOpScores.reduce((s, x) => s + x[k], 0) / n);
       const axes = {
         eff: clamp(avg('eff')),
@@ -579,18 +579,22 @@ window.__ModuleLoader__.load({
      * Per-operation five-axis score. Every axis is decided by facts of THIS one
      * operation, so the small radar answers "how good was this single action".
      */
-    function scoreOne(r) {
+    function scoreOne(r, prev) {
       const ok = r.status === 'ok';
       const high = r.risk === 'high';
       const hasWhere = !!(r.where && String(r.where).trim());
       const hasDetail = !!(r.detail && String(r.detail).trim());
-      const isRead = /^(read|list|glob|grep|search|web_search|fetch|get)/i.test(String(r.what || ''));
+      // "一次做对" and "成功率" used to measure nearly the same thing. eff is now
+      // about getting there WITHOUT a retry: a same-tool failure immediately
+      // before this row is the observable trace of a second attempt. Single-row
+      // callers (widget, mini radar) have no neighbour and assume no retry.
+      const retried = !!(prev && prev.what === r.what && prev.status !== 'ok');
       return {
-        eff: ok ? (isRead ? 92 : 84) : 46,          // 执行效率: 成功且直接读取最高
-        info: hasWhere && hasDetail ? 90 : hasWhere || hasDetail ? 66 : 40, // 信息有效性
-        exec: ok ? 96 : 30,                          // 执行有效性
-        result: ok ? (r.reason ? 70 : 92) : 34,      // 结果有效性
-        risk: high ? 40 : ok ? 95 : 58               // 风险评估: 高风险直接压低
+        eff: ok ? (retried ? 55 : 90) : 40,          // 一次做对率
+        info: hasWhere && hasDetail ? 90 : hasWhere || hasDetail ? 66 : 40, // 记录完整度
+        exec: ok ? 96 : 30,                          // 执行成功率
+        result: ok ? (r.reason ? 70 : 92) : 34,      // 结果干净度
+        risk: high ? 40 : ok ? 95 : 58               // 风险控制: 越高越安全
       };
     }
 
