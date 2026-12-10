@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
 
 const ROUTE_PATH = '/api/dsh-operation-review/ops';
 const LOG_NAME = 'session.v4.jsonl.zstd';
@@ -601,6 +602,24 @@ function classifyMistake(op) {
   return '失败';
 }
 
+/**
+ * Identity of the bundled client code, used by the panel to reload itself.
+ *
+ * The client is a file read at page load, so deploying a new client.js only
+ * takes effect after the page reloads. Reporting this value lets the mounted
+ * panel notice the change and reload on its own — the Host module still needs a
+ * full restart, because it lives in the running process.
+ */
+function clientBuild() {
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const f = path.join(here, 'client.js');
+    return String(fs.statSync(f).mtimeMs);
+  } catch {
+    return '';
+  }
+}
+
 /** The assistant-maintained mistake book. See its README for the entry format. */
 const MISTAKE_BOOK = path.join('D:\\Record.dsh\\DSH错题本', 'mistakes.jsonl');
 
@@ -875,6 +894,7 @@ export function apply(ctx) {
           source,
           status: await buildDshStatus(disk, pickId, pickedEvents, ops),
           mistakes: readMistakeBook(),
+          build: clientBuild(),
           warning
         });
       } catch (e) {

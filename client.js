@@ -62,6 +62,7 @@ window.__ModuleLoader__.load({
         },
         status: {
           title: 'DSH 状态',
+          untitled: '未命名会话',
           axes: { throughput: '吞吐量', stability: '稳定性', responsiveness: '响应速度', load: '负载', quality: '会话质量' },
           short: { throughput: '吞', stability: '稳', responsiveness: '响', load: '载', quality: '质' },
           measure: {
@@ -186,6 +187,7 @@ window.__ModuleLoader__.load({
         },
         status: {
           title: 'DSH status',
+          untitled: 'Untitled Session',
           axes: { throughput: 'Throughput', stability: 'Stability', responsiveness: 'Responsiveness', load: 'Load', quality: 'Session quality' },
           short: { throughput: 'Tpt', stability: 'Sta', responsiveness: 'Rsp', load: 'Lod', quality: 'Qly' },
           measure: {
@@ -845,7 +847,7 @@ window.__ModuleLoader__.load({
                     }
                   }, g),
                   h('span', { style: { fontSize: 10.5, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                    (s.title ? s.title : s.id.slice(0, 8)) + (s.current ? ' · ' + t('status.currentMark') : '')
+                    (s.title || t('status.untitled')) + (s.current ? ' · ' + t('status.currentMark') : '')
                   ),
                   h('span', { style: { fontSize: 9.5, color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap' } },
                     s.ops > 0 ? s.ops + ' · ' + s.sizeMB + 'MB'
@@ -1050,6 +1052,9 @@ window.__ModuleLoader__.load({
      */
     function useOps(pickedId, tick) {
       const [remote, setRemote] = useState({ sessions: [], sessionId: null, ops: [], status: null, mistakes: [], warning: '', error: '', loading: true });
+      // Watches the client build id so a deployed client.js takes effect without
+      // a manual restart: the page reloads itself once the id changes.
+      const seenBuild = useRef(null);
       useEffect(() => {
         let alive = true;
         let timer = null;
@@ -1063,6 +1068,10 @@ window.__ModuleLoader__.load({
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             if (!alive) return;
+            if (typeof data.build === 'string' && data.build) {
+              if (seenBuild.current === null) seenBuild.current = data.build;
+              else if (seenBuild.current !== data.build) { window.location.reload(); return; }
+            }
             setRemote({
               sessions: Array.isArray(data.sessions) ? data.sessions : [],
               sessionId: data.sessionId || null,
