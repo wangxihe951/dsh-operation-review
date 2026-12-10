@@ -293,11 +293,47 @@ function analyzeSession(entry) {
   const base = { id, title: entry.title || '', size, mtime };
   let result;
   try {
-    const events = entry.file ? readEventsFromDisk(entry.file) : [];
+    // Decode here rather than through readEventsFromDisk so a failure has a
+    // reason instead of collapsing into an empty array: "every Session shows 0
+    // operations" is unactionable without knowing whether the read, the decode
+    // or the parse failed.
+    let events = [];
+    let diag = '';
+    if (!entry.file) {
+      diag = 'no-file';
+    } else {
+      try {
+        const buf = fs.readFileSync(entry.file);
+        let text;
+        if (typeof zlib.zstdDecompressSync !== 'function') {
+          diag = 'no-zstd-api';
+          text = '';
+        } else {
+          try {
+            text = zlib.zstdDecompressSync(buf).toString('utf8');
+          } catch (de) {
+            diag = 'decompress:' + (de && de.message ? de.message : String(de));
+            text = '';
+          }
+        }
+        for (const line of text.split('\n')) {
+          if (line === '') continue;
+          try {
+            const rec = JSON.parse(line);
+            const ev = rec && rec.event && typeof rec.event === 'object' ? rec.event : rec;
+            if (ev && typeof ev.type === 'string' && typeof ev.seq === 'number') events.push(ev);
+          } catch { /* one bad line must not void the log */ }
+        }
+        events.sort((a, b) => a.seq - b.seq);
+        if (events.length === 0 && diag === '') diag = 'decoded-empty';
+      } catch (fe) {
+        diag = 'fs:' + (fe && fe.message ? fe.message : String(fe));
+      }
+    }
     const ops = foldOps(events);
     const n = ops.length;
     if (n === 0) {
-      result = { ...base, ops: 0, ok: 0, events: events.length, grade: null, score: null, axes: null, speedMs: 0, opsPerMin: 0 };
+      result = { ...base, ops: 0, ok: 0, events: events.length, grade: null, score: null, axes: null, speedMs: 0, opsPerMin: 0, diag };
     } else {
       const perOp = ops.map(scoreOne);
       const avg = k => Math.round(perOp.reduce((s, x) => s + x[k], 0) / n);
@@ -424,6 +460,7 @@ function buildDshStatus(disk, currentId, currentEvents, currentOps) {
       speedMs: a.speedMs,
       opsPerMin: a.opsPerMin,
       sizeMB: Math.round((a.size / 1048576) * 10) / 10,
+      diag: a.diag || '',
       current: d.id === currentId
     };
   }).sort((a, b) => (b.ops - a.ops) || String(a.id).localeCompare(String(b.id)));
@@ -548,13 +585,15 @@ export function apply(ctx) {
           if (!s || typeof s.id !== 'string') continue;
           const header = isRecord(s.header) ? s.header : {};
           const title = typeof header.title === 'string' ? header.title : '';
-          const known = byId.get(s.id);
+          // Live ids and directory names differ by a "session-" prefix, so the
+          // same Session was being listed twice — once from disk, once from the
+          // live store — and the duplicate read as an empty Session.
+          const norm = s.id.replace(/^session-/, '');
+          const known = byId.get(norm) || byId.get(s.id);
           if (known) {
             if (title !== '') known.title = title;
           } else {
-            // A live Session with no log on disk yet (brand new): no events, but
-            // it should still appear in the picker.
-            disk.push({ id: s.id, file: '', updatedAt: Date.now(), title });
+            disk.push({ id: norm, file: '', updatedAt: Date.now(), title });
           }
         }
 

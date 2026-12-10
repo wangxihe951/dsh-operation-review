@@ -830,7 +830,8 @@ window.__ModuleLoader__.load({
                     (s.title ? s.title : s.id.slice(0, 8)) + (s.current ? ' · ' + t('status.currentMark') : '')
                   ),
                   h('span', { style: { fontSize: 9.5, color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap' } },
-                    s.ops > 0 ? s.ops + ' · ' + s.sizeMB + 'MB' : t('status.noOps')
+                    s.ops > 0 ? s.ops + ' · ' + s.sizeMB + 'MB'
+                      : (s.diag ? t('status.noOps') + ' [' + s.diag + ']' : t('status.noOps'))
                   )
                 ),
                 isOpen
@@ -1143,6 +1144,10 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontSize: 10.5, fontWeight: 700, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, t('widget.title')),
           h('span', {
             style: { fontSize: 13, fontWeight: 800, color: '#64748b', cursor: 'pointer', lineHeight: 1, padding: '0 2px' },
+            // The widget starts a drag on pointerdown; without stopping it here the
+            // press turns into a drag and the click never lands, so × did nothing.
+            onPointerDown: e => e.stopPropagation(),
+            onPointerUp: e => e.stopPropagation(),
             onClick: close,
             role: 'button',
             title: t('widget.hide')
