@@ -503,7 +503,7 @@ function readArchivedIds() {
  *     responsiveness, load and quality. They are NOT the Session axes averaged;
  *     averaging them would hide exactly what a fleet view is for.
  */
-async function buildDshStatus(disk, currentId, currentEvents, currentOps) {
+async function buildDshStatus(disk, currentId) {
   const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
   const archived = readArchivedIds();
   const all = Array.isArray(disk) ? disk : [];
@@ -511,38 +511,18 @@ async function buildDshStatus(disk, currentId, currentEvents, currentOps) {
   const visible = all.filter(d => !archived.has(d.id));
   const archivedCount = all.length - visible.length;
 
-  // Current Session is already parsed by the caller; reuse it instead of re-reading.
-  let currentAnalysis = null;
-  if (currentId !== undefined && currentEvents && currentEvents.length) {
-    const entry = all.find(d => d.id === currentId);
-    currentAnalysis = await analyzeSession({
-      id: currentId,
-      title: entry ? entry.title : '',
-      size: entry ? entry.size : 0,
-      updatedAt: entry ? entry.updatedAt : Date.now(),
-      file: null
-    });
-    // Override with the already-computed facts: analyzeSession had no file to read.
-    if (currentOps && currentOps.length) {
-      const perOp = currentOps.map(scoreOne);
-      const avg = k => Math.round(perOp.reduce((s, x) => s + x[k], 0) / currentOps.length);
-      const axes = { eff: avg('eff'), info: avg('info'), exec: avg('exec'), result: avg('result'), risk: avg('risk') };
-      const g = gradeOf(axes);
-      currentAnalysis = {
-        ...currentAnalysis,
-        ops: currentOps.length,
-        ok: currentOps.filter(o => o.status === 'ok').length,
-        events: currentEvents.length,
-        grade: g.key,
-        score: g.score,
-        axes
-      };
-    }
-  }
+  // Every Session, including the current one, is analysed from its own log.
+  // The previous shortcut analysed the current Session with `file: null` and
+  // then patched the numbers in; that call wrote {ops:0} into the cache for that
+  // id, so the later real read hit the poisoned entry and the current Session
+  // dropped out of the list entirely.
+  const normCurrent = currentId === undefined || currentId === null
+    ? null
+    : String(currentId).replace(/^session-/, '');
 
   const rows = [];
   for (const d of visible) {
-    const a = (currentAnalysis && d.id === currentId) ? currentAnalysis : await analyzeSession(d);
+    const a = await analyzeSession(d);
     rows.push({
       id: a.id,
       title: a.title || '',
@@ -556,7 +536,7 @@ async function buildDshStatus(disk, currentId, currentEvents, currentOps) {
       opsPerMin: a.opsPerMin,
       sizeMB: Math.round((a.size / 1048576) * 10) / 10,
       diag: a.diag || '',
-      current: d.id === currentId
+      current: normCurrent !== null && d.id === normCurrent
     });
   }
   rows.sort((a, b) => (b.ops - a.ops) || String(a.id).localeCompare(String(b.id)));
@@ -938,7 +918,7 @@ export function apply(ctx) {
           sessionId: pickId === undefined ? null : pickId,
           ops,
           source,
-          status: await buildDshStatus(disk, pickId, pickedEvents, ops),
+          status: await buildDshStatus(disk, pickId),
           mistakes: readMistakeBook(),
           build: clientBuild(),
           warning
