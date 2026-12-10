@@ -63,6 +63,8 @@ window.__ModuleLoader__.load({
         status: {
           title: 'DSH 状态',
           untitled: '未命名会话',
+          serverOn: '服务端 {v}',
+          serverStale: '⚠ 服务端未更新（界面已新，完全退出并重开 DSH 才生效）',
           axes: { throughput: '吞吐量', stability: '稳定性', responsiveness: '响应速度', load: '负载', quality: '会话质量' },
           short: { throughput: '吞', stability: '稳', responsiveness: '响', load: '载', quality: '质' },
           measure: {
@@ -188,6 +190,8 @@ window.__ModuleLoader__.load({
         status: {
           title: 'DSH status',
           untitled: 'Untitled Session',
+          serverOn: 'Host {v}',
+          serverStale: '⚠ Host not reloaded (UI is newer; fully quit and reopen DSH)',
           axes: { throughput: 'Throughput', stability: 'Stability', responsiveness: 'Responsiveness', load: 'Load', quality: 'Session quality' },
           short: { throughput: 'Tpt', stability: 'Sta', responsiveness: 'Rsp', load: 'Lod', quality: 'Qly' },
           measure: {
@@ -915,6 +919,14 @@ window.__ModuleLoader__.load({
           ? h('div', { style: { marginTop: 5, fontSize: 9, color: 'var(--dsw-alias-label-dimmed)' } },
               t('status.archivedNote', { n: m.sessionsArchived }))
           : null,
+        // Makes "the Host has not been restarted yet" visible instead of leaving
+        // the user to guess why a deployed fix is not in effect.
+        h('div', {
+          style: {
+            marginTop: 5, fontSize: 9,
+            color: total.serverVersion ? 'var(--dsw-alias-label-dimmed)' : 'var(--dsw-alias-state-warn-primary)'
+          }
+        }, total.serverVersion ? t('status.serverOn', { v: total.serverVersion }) : t('status.serverStale')),
         h('div', {
           style: {
             marginTop: 6, fontSize: 9, lineHeight: 1.5,

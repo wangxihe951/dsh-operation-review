@@ -596,7 +596,8 @@ async function buildDshStatus(disk, currentId) {
         avgScore,
         rssMB
       },
-      reference: SPEED_REF
+      reference: SPEED_REF,
+      serverVersion: SERVER_VERSION
     }
   };
 }
@@ -627,6 +628,18 @@ function classifyMistake(op) {
   if (/invalid|illegal|参数/.test(t)) return '参数';
   return '失败';
 }
+
+/**
+ * Version of the Host code that is ACTUALLY running, read once at module load.
+ *
+ * It must be captured at load time, not per request: reading package.json on
+ * every call would report the newly deployed version even while the old code is
+ * still in memory, which is exactly the confusion this value exists to remove.
+ */
+let SERVER_VERSION = '';
+try {
+  SERVER_VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '';
+} catch { SERVER_VERSION = ''; }
 
 /**
  * Identity of the bundled client code, used by the panel to reload itself.
