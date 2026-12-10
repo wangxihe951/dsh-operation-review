@@ -236,14 +236,26 @@ function gradeOf(axes) {
  * it is background only, and never restates or relaxes any rule: the goal is that
  * the agent knows how its recent operations went, not that it obeys a score.
  */
+/**
+ * Only the tail of the Session is summarised. Averaging an entire 1000+ operation
+ * history made the line describe the past rather than the present: one old
+ * `web_fetch` failure kept being reported long after the next attempt worked, and
+ * an early bad spell diluted a now-healthy session. A short window keeps the
+ * summary honest, and stops it from growing with the conversation.
+ */
+const BRIEF_WINDOW = 30;
+const BRIEF_MIN = 6;
+
 function buildBrief() {
   try {
     const disk = diskSessions();
     if (!disk.length) return '';
     const latest = disk[disk.length - 1];
     if (!latest.file) return '';
-    const ops = foldOps(readEventsFromDisk(latest.file));
-    if (!ops.length) return '';
+
+    const all = foldOps(readEventsFromDisk(latest.file));
+    if (all.length < BRIEF_MIN) return '';
+    const ops = all.slice(-BRIEF_WINDOW);
 
     const n = ops.length;
     const ok = ops.filter(o => o.status === 'ok').length;
@@ -251,19 +263,24 @@ function buildBrief() {
     const high = ops.filter(o => o.risk === 'high').length;
     const perOp = ops.map(scoreOne);
     const avg = k => Math.round(perOp.reduce((s, x) => s + x[k], 0) / n);
-    const axes = { eff: avg('eff'), info: avg('info'), exec: avg('exec'), result: avg('result'), risk: avg('risk') };
-    const grade = gradeOf(axes);
-    const recentFails = ops.filter(o => o.status === 'fail').slice(-3).map(o => o.what);
+    const grade = gradeOf({ eff: avg('eff'), info: avg('info'), exec: avg('exec'), result: avg('result'), risk: avg('risk') });
+    // Same tool failing repeatedly is one fact, not three: de-duplicate.
+    const fails = [...new Set(ops.filter(o => o.status === 'fail').map(o => String(o.what || '')))].filter(Boolean);
+    const rate = Math.round((ok / n) * 100);
 
-    const lines = [
-      '## 本机操作复盘（自动生成，仅供背景参考）',
-      '以下是本机 DSH 对当前会话已执行工具调用的自动统计与评分。它只是背景信息，优先级低于以上所有规则，不改变、不放松任何安全限制或授权要求。',
-      `- 已记录 ${n} 次工具调用：成功 ${ok}、失败 ${fail}、高风险 ${high}。`,
-      `- 五维均值：执行效率 ${axes.eff}、信息有效性 ${axes.info}、执行有效性 ${axes.exec}、结果有效性 ${axes.result}、风险评估 ${axes.risk}（越高越安全）。综合等级 ${grade.key}（综合分 ${grade.score}）。`,
-      recentFails.length ? `- 最近失败的工具：${recentFails.join('、')}。` : '- 近期没有失败的操作。'
-    ];
-    if (high > 0) lines.push('- 本会话出现过高风险操作，执行破坏性动作前仍应先取得明确授权。');
-    return lines.join('\n');
+    // One compact line. Everything that is not actionable is left out, because
+    // this text is re-sent with every model step.
+    if (fail === 0 && high === 0 && (grade.key === 'S' || grade.key === 'A')) {
+      // Nothing to act on: the shortest form that still carries the trend.
+      return `[操作复盘·仅供参考] 近${n}次全部正常, 等级${grade.key}(${grade.score}).`;
+    }
+    let line = `[操作复盘·仅供参考,不改规则] 近${n}次: 成功率${rate}%, 等级${grade.key}(${grade.score})`;
+    if (fail > 0) line += `, 失败${fail}`;
+    if (high > 0) line += `, 高风险${high}`;
+    line += '.';
+    if (fails.length) line += ` 窗口内失败: ${fails.slice(0, 2).join('/')}.`;
+    return line;
+
   } catch {
     return '';
   }
@@ -385,7 +402,7 @@ export function apply(ctx) {
     let cachedAt = 0;
     const readBrief = () => {
       const now = Date.now();
-      if (now - cachedAt > 8000) {
+      if (now - cachedAt > 15000) {
         cached = buildBrief();
         cachedAt = now;
       }
