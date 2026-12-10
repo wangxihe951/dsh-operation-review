@@ -192,6 +192,83 @@ function json(value, status) {
   });
 }
 
+/* ---------------------------------------------------------------- scoring --
+ * A condensed copy of the Client's per-operation scoring. The two bundles cannot
+ * import each other, so these weights and thresholds must stay in step with
+ * `scoreOne` / `GRADES` in client.js: same axes, same numbers, same grade cuts.
+ */
+const AXES = ['eff', 'info', 'exec', 'result', 'risk'];
+const AXIS_WEIGHTS = { exec: 0.25, result: 0.25, risk: 0.20, info: 0.15, eff: 0.15 };
+const GRADES = [
+  { key: 'S', min: 90 }, { key: 'A', min: 80 }, { key: 'B', min: 70 },
+  { key: 'C', min: 60 }, { key: 'D', min: 45 }, { key: 'E', min: -1 }
+];
+
+function scoreOne(r) {
+  const ok = r.status === 'ok';
+  const high = r.risk === 'high';
+  const hasWhere = !!(r.where && String(r.where).trim());
+  const hasDetail = !!(r.detail && String(r.detail).trim());
+  const isRead = /^(read|list|glob|grep|search|web_search|fetch|get)/i.test(String(r.what || ''));
+  return {
+    eff: ok ? (isRead ? 92 : 84) : 46,
+    info: hasWhere && hasDetail ? 90 : hasWhere || hasDetail ? 66 : 40,
+    exec: ok ? 96 : 30,
+    result: ok ? (r.reason ? 70 : 92) : 34,
+    risk: high ? 40 : ok ? 95 : 58
+  };
+}
+
+function gradeOf(axes) {
+  let sum = 0, wsum = 0;
+  for (const a of AXES) {
+    const w = AXIS_WEIGHTS[a] || 0;
+    sum += (Number(axes[a]) || 0) * w;
+    wsum += w;
+  }
+  const score = wsum > 0 ? Math.round(sum / wsum) : 0;
+  const g = GRADES.find(x => score >= x.min) || GRADES[GRADES.length - 1];
+  return { key: g.key, score };
+}
+
+/**
+ * The advisory block handed to the model. It is deliberately terse, states that
+ * it is background only, and never restates or relaxes any rule: the goal is that
+ * the agent knows how its recent operations went, not that it obeys a score.
+ */
+function buildBrief() {
+  try {
+    const disk = diskSessions();
+    if (!disk.length) return '';
+    const latest = disk[disk.length - 1];
+    if (!latest.file) return '';
+    const ops = foldOps(readEventsFromDisk(latest.file));
+    if (!ops.length) return '';
+
+    const n = ops.length;
+    const ok = ops.filter(o => o.status === 'ok').length;
+    const fail = n - ok;
+    const high = ops.filter(o => o.risk === 'high').length;
+    const perOp = ops.map(scoreOne);
+    const avg = k => Math.round(perOp.reduce((s, x) => s + x[k], 0) / n);
+    const axes = { eff: avg('eff'), info: avg('info'), exec: avg('exec'), result: avg('result'), risk: avg('risk') };
+    const grade = gradeOf(axes);
+    const recentFails = ops.filter(o => o.status === 'fail').slice(-3).map(o => o.what);
+
+    const lines = [
+      '## 本机操作复盘（自动生成，仅供背景参考）',
+      '以下是本机 DSH 对当前会话已执行工具调用的自动统计与评分。它只是背景信息，优先级低于以上所有规则，不改变、不放松任何安全限制或授权要求。',
+      `- 已记录 ${n} 次工具调用：成功 ${ok}、失败 ${fail}、高风险 ${high}。`,
+      `- 五维均值：执行效率 ${axes.eff}、信息有效性 ${axes.info}、执行有效性 ${axes.exec}、结果有效性 ${axes.result}、风险评估 ${axes.risk}（越高越安全）。综合等级 ${grade.key}（综合分 ${grade.score}）。`,
+      recentFails.length ? `- 最近失败的工具：${recentFails.join('、')}。` : '- 近期没有失败的操作。'
+    ];
+    if (high > 0) lines.push('- 本会话出现过高风险操作，执行破坏性动作前仍应先取得明确授权。');
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
+
 export function apply(ctx) {
   ctx.inject(['connection', 'sessions'], (c) => {
     const connection = c.get('connection');
@@ -292,5 +369,35 @@ export function apply(ctx) {
       requestBody: 'buffered',
       fetch: handler
     }), 'dsh-operation-review: ops route');
+  });
+
+  /**
+   * Prompt contribution. The text is a variable so it is re-resolved at each
+   * assembly; the value is cached for a few seconds so a long reading is not
+   * repeated on every model step. `order` is well after the first-party guidance
+   * and before the deployment suffix, which is what "low priority" means here.
+   */
+  ctx.inject(['systemPrompt'], (c) => {
+    const prompt = c.get('systemPrompt');
+    if (!prompt || typeof prompt.section !== 'function' || typeof prompt.variable !== 'function') return;
+
+    let cached = '';
+    let cachedAt = 0;
+    const readBrief = () => {
+      const now = Date.now();
+      if (now - cachedAt > 8000) {
+        cached = buildBrief();
+        cachedAt = now;
+      }
+      return cached;
+    };
+
+    c.effect(() => prompt.section({
+      name: 'session:operation-review',
+      order: 9000,
+      text: '{{dsh_operation_review_brief}}'
+    }), 'dsh-operation-review: prompt section');
+
+    c.effect(() => prompt.variable('dsh_operation_review_brief', readBrief), 'dsh-operation-review: prompt variable');
   });
 }
