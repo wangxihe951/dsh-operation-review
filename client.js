@@ -51,6 +51,22 @@ window.__ModuleLoader__.load({
         },
         recFilters: { all: '全部', high: '高风险', fail: '失败' },
         recView: { list: '列表', group: '分组' },
+        status: {
+          title: 'DSH 状态',
+          axes: { speed: '响应速度', throughput: '处理效率', stability: '稳定性', context: '上下文健康', resource: '资源占用' },
+          short: { speed: '速', throughput: '效', stability: '稳', context: '上', resource: '存' },
+          measure: {
+            speed: '中位 {ms}ms · 行业 p50 {ref}ms',
+            throughput: '{n} 次/分',
+            stability: '{p}% 成功',
+            context: '{n} 条事件',
+            resource: '{mb} MB 内存'
+          },
+          verdict: { better: '优于行业', even: '接近行业', worse: '低于行业', na: '—' },
+          band: { light: '轻', mid: '中', heavy: '重', slow: '偏慢', ok: '正常', fast: '较快' },
+          ref: '对照基准：Tangle 沙箱实测 {runs} 次（{window}），首条命令 p50 {p50}ms / p95 {p95}ms。仅作量级参考——机型、模型与任务不同，不能直接等同。除响应速度外，其余四维无公开同类基准，显示的是绝对量与经验分档。',
+          empty: '数据不足，先执行几次操作再来看。'
+        },
         grade: {
           title: '等级',
           weighted: '综合分 {n}',
@@ -140,6 +156,22 @@ window.__ModuleLoader__.load({
         },
         recFilters: { all: 'All', high: 'High risk', fail: 'Failed' },
         recView: { list: 'List', group: 'Grouped' },
+        status: {
+          title: 'DSH status',
+          axes: { speed: 'Response speed', throughput: 'Throughput', stability: 'Stability', context: 'Context health', resource: 'Memory use' },
+          short: { speed: 'Spd', throughput: 'Tpt', stability: 'Sta', context: 'Ctx', resource: 'Mem' },
+          measure: {
+            speed: 'median {ms}ms · industry p50 {ref}ms',
+            throughput: '{n} ops/min',
+            stability: '{p}% success',
+            context: '{n} events',
+            resource: '{mb} MB RSS'
+          },
+          verdict: { better: 'faster than industry', even: 'near industry', worse: 'slower than industry', na: '—' },
+          band: { light: 'light', mid: 'medium', heavy: 'heavy', slow: 'slow', ok: 'normal', fast: 'fast' },
+          ref: 'Reference: Tangle sandbox benchmark, {runs} production runs ({window}); first command p50 {p50}ms / p95 {p95}ms. Scale reference only — hosts, models and workloads differ. The other four axes have no public counterpart; they show absolute values on an empirical band.',
+          empty: 'Not enough data yet; run a few operations first.'
+        },
         grade: {
           title: 'Grade',
           weighted: 'Weighted {n}',
@@ -252,6 +284,13 @@ window.__ModuleLoader__.load({
     }
 
     const AXES = ['eff', 'info', 'exec', 'result', 'risk'];
+
+    /**
+     * Axes for the DSH status radar. Different question from the operation review:
+     * that one asks "how good were the actions", this one asks "how healthy is this
+     * instance right now". Every value comes from the Host's measurements.
+     */
+    const STATUS_AXES = ['speed', 'throughput', 'stability', 'context', 'resource'];
 
     /**
      * Grade system. A single weighted score folds the five axes, then maps to one
@@ -560,7 +599,8 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function Radar({ axes, t, size: sizeProp, compact, shortLabels }) {
+    function Radar({ axes, t, size: sizeProp, compact, shortLabels, axisKeys, labelOf }) {
+      const K = Array.isArray(axisKeys) && axisKeys.length ? axisKeys : AXES;
       const size = typeof sizeProp === 'number' ? sizeProp : 300;
       const cx = size / 2, cy = size / 2;
       // Reserve room for labels in BOTH modes: the compact radar uses one-character
@@ -572,13 +612,13 @@ window.__ModuleLoader__.load({
       const pad = compact ? Math.max(16, Math.round(size * 0.19)) : 46;
       const R = Math.max(14, size / 2 - pad);
       const labelR = R + (compact ? Math.max(9, Math.round(fs * 0.95)) : 20);
-      const pts = AXES.map((a, i) => {
-        const ang = -Math.PI / 2 + i * 2 * Math.PI / AXES.length;
+      const pts = K.map((a, i) => {
+        const ang = -Math.PI / 2 + i * 2 * Math.PI / K.length;
         const r = R * (axes[a] / 100);
         return { a, x: cx + r * Math.cos(ang), y: cy + r * Math.sin(ang), lx: cx + labelR * Math.cos(ang), ly: cy + labelR * Math.sin(ang) };
       });
-      const ring = f => AXES.map((_, i) => {
-        const ang = -Math.PI / 2 + i * 2 * Math.PI / AXES.length;
+      const ring = f => K.map((_, i) => {
+        const ang = -Math.PI / 2 + i * 2 * Math.PI / K.length;
         return (cx + R * f * Math.cos(ang)).toFixed(1) + ',' + (cy + R * f * Math.sin(ang)).toFixed(1);
       }).join(' ');
       return h('svg', { width: size, height: size, viewBox: '0 0 ' + size + ' ' + size, role: 'img', 'aria-label': t('radar'), style: { overflow: 'visible' } },
@@ -598,7 +638,7 @@ window.__ModuleLoader__.load({
           strokeLinejoin: 'round'
         }),
         ...pts.map(p => h('g', { key: p.a },
-          h('circle', { cx: p.x, cy: p.y, r: compact ? 2 : 4, fill: MINI_COLORS[AXES.indexOf(p.a)], stroke: '#fff', strokeWidth: compact ? 0.8 : 1.4 }),
+          h('circle', { cx: p.x, cy: p.y, r: compact ? 2 : 4, fill: MINI_COLORS[K.indexOf(p.a)], stroke: '#fff', strokeWidth: compact ? 0.8 : 1.4 }),
           // Axis name is always shown; compact mode uses a one-character label.
           h('text', {
             x: p.lx, y: p.ly,
@@ -608,10 +648,10 @@ window.__ModuleLoader__.load({
             // Center the glyph on its anchor so the top label cannot hang above
             // the viewBox and get clipped.
             dominantBaseline: compact ? 'central' : 'auto',
-            fill: compact ? MINI_COLORS[AXES.indexOf(p.a)] : 'var(--dsw-alias-label-secondary)'
-          }, compact ? AXIS_SHORT[p.a] : t('axes.' + p.a)),
+            fill: compact ? MINI_COLORS[K.indexOf(p.a)] : 'var(--dsw-alias-label-secondary)'
+          }, labelOf ? labelOf(p.a, compact) : (compact ? AXIS_SHORT[p.a] : t('axes.' + p.a))),
           // Numeric score only when there is room for it.
-          compact ? null : h('text', { x: p.lx, y: p.ly + fs + 4, fontSize: fs + 1, fontWeight: 800, textAnchor: 'middle', fill: MINI_COLORS[AXES.indexOf(p.a)] }, String(axes[p.a]))
+          compact ? null : h('text', { x: p.lx, y: p.ly + fs + 4, fontSize: fs + 1, fontWeight: 800, textAnchor: 'middle', fill: MINI_COLORS[K.indexOf(p.a)] }, String(axes[p.a]))
         ))
       );
     }
@@ -695,6 +735,82 @@ window.__ModuleLoader__.load({
      * `overflow: hidden` is deliberately NOT set on the section: it would make
      * `position: sticky` inert inside, so the corners are rounded per element.
      */
+    /**
+     * DSH health radar. Every number comes from the Host's measurements on this
+     * Session and this process; the only external figure is the latency band from
+     * a published sandbox benchmark, quoted with its source and sample size.
+     */
+    function StatusCard({ status, t }) {
+      if (!status || !status.axes) return null;
+      const m = status.measures || {};
+      const ref = status.reference || {};
+      const n = ref.runs;
+
+      const measureFor = (a) => {
+        if (a === 'speed') return t('status.measure.speed', { ms: m.speedMs || 0, ref: ref.p50 || 0 });
+        if (a === 'throughput') return t('status.measure.throughput', { n: m.opsPerMin || 0 });
+        if (a === 'stability') return t('status.measure.stability', { p: m.okRate || 0 });
+        if (a === 'context') return t('status.measure.context', { n: m.ctxEvents || 0 });
+        return t('status.measure.resource', { mb: m.rssMB || 0 });
+      };
+      // Only latency has a published counterpart; the rest are absolute readings.
+      const verdictFor = (a) => {
+        if (a !== 'speed' || !m.speedMs) return '';
+        if (m.speedMs <= ref.p50) return t('status.verdict.better');
+        if (m.speedMs <= ref.p95) return t('status.verdict.even');
+        return t('status.verdict.worse');
+      };
+
+      return h(Card, {
+        title: t('status.title'),
+        note: m.opsPerMin ? t('status.measure.throughput', { n: m.opsPerMin }) : null
+      },
+        h('div', { style: { display: 'flex', justifyContent: 'center' } },
+          h(Radar, {
+            axes: status.axes,
+            t,
+            axisKeys: STATUS_AXES,
+            labelOf: (a, compact) => (compact ? t('status.short.' + a) : t('status.axes.' + a))
+          })
+        ),
+        h('div', { style: { marginTop: 6 } },
+          STATUS_AXES.map((a, i) => {
+            const colour = MINI_COLORS[i];
+            const verdict = verdictFor(a);
+            return h('div', {
+              key: a,
+              style: {
+                display: 'flex', alignItems: 'baseline', gap: 7,
+                padding: '4px 0',
+                borderTop: '1px solid var(--dsw-alias-border-l1)'
+              }
+            },
+              h('span', { style: { fontSize: 10, fontWeight: 700, minWidth: 60, color: colour } }, t('status.axes.' + a)),
+              h('span', { style: { fontSize: 13, fontWeight: 800, minWidth: 26, color: colour } }, String(status.axes[a] === undefined ? 0 : status.axes[a])),
+              h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-label-secondary)', flex: 1 } }, measureFor(a)),
+              verdict
+                ? h('span', {
+                    style: {
+                      fontSize: 9, fontWeight: 700, whiteSpace: 'nowrap',
+                      color: verdict === t('status.verdict.better') ? 'var(--dsw-alias-state-success-primary)'
+                        : verdict === t('status.verdict.worse') ? 'var(--dsw-alias-state-error-primary)'
+                        : 'var(--dsw-alias-state-warn-primary)'
+                    }
+                  }, verdict)
+                : null
+            );
+          })
+        ),
+        h('div', {
+          style: {
+            marginTop: 8, fontSize: 9, lineHeight: 1.5,
+            color: 'var(--dsw-alias-label-tertiary)',
+            borderTop: '1px dashed var(--dsw-alias-border-l1)', paddingTop: 6
+          }
+        }, t('status.ref', { runs: n || '—', window: ref.window || '—', p50: ref.p50 || '—', p95: ref.p95 || '—' }))
+      );
+    }
+
     function Card({ title, children, note, accent, action, defaultOpen }) {
       const [open, setOpen] = useState(defaultOpen !== false);
       const bar = accent || 'linear-gradient(90deg,#2563eb,#7c3aed 55%,#059669)';
@@ -1187,6 +1303,8 @@ window.__ModuleLoader__.load({
                 h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-dimmed)', marginTop: 6 } }, t('derived'))
               )
         ),
+
+        h(StatusCard, { status: remote.status, t }),
 
         h(Card, {
           title: t('radar'),

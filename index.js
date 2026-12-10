@@ -251,6 +251,99 @@ const BRIEF_MIN = 6;
  * events come from: in-memory for the prompt (only the current state is needed,
  * and it never depends on decompressing a log), disk for the panel (full history).
  */
+/* ------------------------------------------------------------ dsh status --
+ * Five operational dimensions of this DSH instance, measured from the Session's
+ * own events plus the process it runs in. Nothing here is inferred: every number
+ * is computed from timestamps, counts, or `process` figures.
+ *
+ * The only external reference is the tool-latency line, taken from Tangle's
+ * published sandbox benchmark (10,164 production runs, 2026-11-26..12-03):
+ * first command p50 995 ms / p95 1.8 s. It is quoted as a reference band, not as
+ * a like-for-like benchmark — different hosts, models and workloads.
+ */
+const SPEED_REF = { p50: 995, p95: 1800, source: 'Tangle sandbox benchmark', window: '2026-11-26..12-03', runs: 10164 };
+
+function median(arr) {
+  if (!arr.length) return 0;
+  const s = arr.slice().sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
+}
+
+function computeStatus(events, ops) {
+  const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
+
+  // Tool latency: tool/call -> its matching tool/result, in milliseconds.
+  const started = new Map();
+  const durations = [];
+  for (const ev of events) {
+    const data = ev.data && typeof ev.data === 'object' ? ev.data : undefined;
+    if (!data) continue;
+    const t = Number(ev.time);
+    if (!Number.isFinite(t)) continue;
+    if (ev.type === 'tool/call' && typeof data.callId === 'string') {
+      started.set(data.callId, t);
+    } else if (ev.type === 'tool/result') {
+      const msg = data.message && typeof data.message === 'object' ? data.message : undefined;
+      const id = typeof data.callId === 'string' ? data.callId
+        : (msg && typeof msg.toolCallId === 'string' ? msg.toolCallId : '');
+      const t0 = started.get(id);
+      if (t0 !== undefined && t > t0 && t - t0 < 30 * 60 * 1000) {
+        durations.push(t - t0);
+        started.delete(id);
+      }
+    }
+  }
+  const speedMs = median(durations.slice(-200));
+
+  // Throughput: operations per minute over the span of the measured window.
+  const recent = ops.slice(-60);
+  let opsPerMin = 0;
+  if (recent.length > 1) {
+    const spanMs = recent[recent.length - 1].ts - recent[0].ts;
+    if (spanMs > 0) opsPerMin = Math.round((recent.length / spanMs) * 60000 * 10) / 10;
+  }
+
+  const n = ops.length;
+  const okRate = n ? ops.filter(o => o.status === 'ok').length / n : 0;
+
+  // Context pressure: how much history this Session is carrying.
+  const ctxEvents = events.length;
+
+  let rssMB = 0;
+  try {
+    const mu = typeof process !== 'undefined' && process.memoryUsage ? process.memoryUsage() : undefined;
+    if (mu && Number.isFinite(mu.rss)) rssMB = Math.round(mu.rss / 1048576);
+  } catch { rssMB = 0; }
+
+  // Piecewise against the published band: at or under p50 is 90-100, up to p95 is
+  // 60-90, beyond p95 falls off in proportion.
+  let speed;
+  if (!speedMs) speed = 0;
+  else if (speedMs <= SPEED_REF.p50) speed = clamp(90 + (SPEED_REF.p50 - speedMs) / SPEED_REF.p50 * 10);
+  else if (speedMs <= SPEED_REF.p95) speed = clamp(60 + (SPEED_REF.p95 - speedMs) / (SPEED_REF.p95 - SPEED_REF.p50) * 30);
+  else speed = clamp(60 * SPEED_REF.p95 / speedMs);
+
+  // 4-8 operations a minute is a healthy interactive pace.
+  const throughput = clamp(opsPerMin <= 0 ? 0 : opsPerMin >= 4 ? 100 : opsPerMin * 25);
+  const stability = clamp(okRate * 100);
+  // More carried history is heavier: 500 events is free, then 1 point per 200.
+  const context = clamp(100 - Math.max(0, (ctxEvents - 500) / 200));
+  // Resident memory: 400 MB is free, then 1 point per 15 MB.
+  const resource = clamp(rssMB <= 0 ? 0 : 100 - Math.max(0, (rssMB - 400) / 15));
+
+  return {
+    measures: {
+      speedMs, opsPerMin,
+      okRate: Math.round(okRate * 1000) / 10,
+      ctxEvents, rssMB,
+      samples: durations.length
+    },
+    reference: SPEED_REF,
+    axes: { speed, throughput, stability, context, resource }
+  };
+}
+
 function buildBrief(events) {
   try {
     if (!Array.isArray(events) || events.length === 0) return '';
@@ -339,6 +432,7 @@ export function apply(ctx) {
         let ops = [];
         let source = 'none';
         let warning = '';
+        let pickedEvents = [];
 
         if (pickId !== undefined) {
           const hit = byId.get(pickId);
@@ -346,6 +440,7 @@ export function apply(ctx) {
             const events = readEventsFromDisk(hit.file);
             if (events.length) {
               ops = foldOps(events);
+              pickedEvents = events;
               source = 'disk';
             }
           }
@@ -358,6 +453,7 @@ export function apply(ctx) {
                 const events = session.snapshotEvents();
                 if (Array.isArray(events) && events.length) {
                   ops = foldOps(events);
+                  pickedEvents = events;
                   source = 'memory';
                 }
               }
@@ -374,6 +470,7 @@ export function apply(ctx) {
           sessionId: pickId === undefined ? null : pickId,
           ops,
           source,
+          status: computeStatus(pickedEvents, ops),
           warning
         });
       } catch (e) {
