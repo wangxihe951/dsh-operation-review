@@ -41,11 +41,11 @@ window.__ModuleLoader__.load({
           axesTitle: '五维含义与单条打分依据',
           aggregate: '面板显示的是当前阶段内所有操作单条得分的平均值，与右上角挂件用的是同一套规则；挂件只显示最近一条操作。五个维度都是分数越高越好，风险维度高分表示越安全。',
           axisDesc: {
-            eff: '动作是否直达目标：成功且是直接读取类操作得高分，绕路或失败扣分。',
-            info: '操作是否留下可复核信息：同时有位置和参数细节最高，缺一降档。',
-            exec: '这一次动作本身有没有跑通：成功 96，失败 30。',
-            result: '跑通之后结果是否可用：成功且无错误原因最高，带错误原因扣分。',
-            risk: '动作的潜在破坏力：高风险（递归删除、--force、改写历史、写文件等）压到 40。'
+            eff: '动作是否顺利走完：读操作成功 92、写操作成功 84、失败 46。',
+            info: '记录里是否写清了操作对象和参数：两者都有 90，只有其一 66，都没有 40。',
+            exec: '是否成功：成功 96，失败 30。',
+            result: '结果是否干净：成功且无附加错误码 92，成功但带错误码 70，失败 34。',
+            risk: '风险控制，越高越安全：高风险动作（递归删除、--force、改写历史等）40，普通成功 95，失败 58。'
           },
           gradeTitle: '等级划分'
         },
@@ -107,7 +107,7 @@ window.__ModuleLoader__.load({
         advice: '结合式评鉴',
         empty: '暂无可记录的操作。工具调用发生后会出现在这里。',
         noData: '该阶段还没有足够的操作记录。',
-        axes: { eff: '执行效率', info: '信息有效性', exec: '执行有效性', result: '结果有效性', risk: '风险评估' },
+        axes: { eff: '执行效率', info: '记录完整度', exec: '执行成功率', result: '结果干净度', risk: '风险控制' },
         recordTime: '时间', recordWhere: '位置', recordWhat: '操作', recordResult: '操作记录',
         ok: '成功', fail: '失败', riskHigh: '高风险',
         count: '共 {n} 条操作',
@@ -168,11 +168,11 @@ window.__ModuleLoader__.load({
           axesTitle: 'What each axis means, and how one operation is scored',
           aggregate: 'The panel shows the mean of the per-operation scores for the current stage, using the same rules as the widget in the corner; the widget only shows the latest operation. A higher score is better on all five axes, so a high risk score means safer.',
           axisDesc: {
-            eff: 'Whether the action went straight at the goal: a successful direct read scores highest; detours or failures lose points.',
-            info: 'Whether the action left reviewable detail: location and arguments together score highest; missing either drops a tier.',
-            exec: 'Whether this single action ran: success 96, failure 30.',
-            result: 'Whether the outcome is usable: success without an error reason scores highest; an error reason costs points.',
-            risk: 'Potential blast radius: high risk (recursive delete, --force, history rewrite, file writes) drops to 40.'
+            eff: 'Whether the action ran smoothly: a successful read 92, a successful write 84, a failure 46.',
+            info: 'Whether the record states what was acted on and with what arguments: both 90, one 66, neither 40.',
+            exec: 'Whether it succeeded: success 96, failure 30.',
+            result: 'Whether the outcome is clean: success with no extra error code 92, success with one 70, failure 34.',
+            risk: 'Risk control, higher is safer: a high-risk action (recursive delete, --force, history rewrite) 40, an ordinary success 95, a failure 58.'
           },
           gradeTitle: 'Grade scale'
         },
@@ -234,7 +234,7 @@ window.__ModuleLoader__.load({
         advice: 'Combined assessment',
         empty: 'No operations to record yet. Tool calls will appear here.',
         noData: 'Not enough operations in this stage yet.',
-        axes: { eff: 'Efficiency', info: 'Information value', exec: 'Execution validity', result: 'Result validity', risk: 'Risk assessment' },
+        axes: { eff: 'Efficiency', info: 'Record completeness', exec: 'Success rate', result: 'Result cleanliness', risk: 'Risk control' },
         recordTime: 'Time', recordWhere: 'Where', recordWhat: 'Operation', recordResult: 'Operations',
         ok: 'ok', fail: 'failed', riskHigh: 'high risk',
         count: '{n} operations',
@@ -371,7 +371,7 @@ window.__ModuleLoader__.load({
       return { score, key: g.key, color: g.color, bg: g.bg, label: g.label };
     }
     /** Axis short labels for compact radars (one character per axis). */
-    const AXIS_SHORT = { eff: '效', info: '信', exec: '行', result: '果', risk: '险' };
+    const AXIS_SHORT = { eff: '效', info: '全', exec: '成', result: '净', risk: '险' };
     const AXIS_COLORS = {
       eff: 'var(--dsw-alias-brand-primary)',
       info: 'var(--dsw-alias-state-business-primary)',
