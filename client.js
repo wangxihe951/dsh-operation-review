@@ -51,6 +51,15 @@ window.__ModuleLoader__.load({
         },
         recFilters: { all: '全部', high: '高风险', fail: '失败' },
         recView: { list: '列表', group: '分组' },
+        mistake: {
+          title: '错题本',
+          empty: '还没有错题记录。错题本在 D:\\Record.dsh\\DSH错题本 下。',
+          scene: '题目',
+          what: '错在哪',
+          lesson: '教训',
+          times: '×{n}',
+          hint: '只收“下次能做得更好”的判断错误，环境限制不算。'
+        },
         status: {
           title: 'DSH 状态',
           axes: { throughput: '吞吐量', stability: '稳定性', responsiveness: '响应速度', load: '负载', quality: '会话质量' },
@@ -166,6 +175,15 @@ window.__ModuleLoader__.load({
         },
         recFilters: { all: 'All', high: 'High risk', fail: 'Failed' },
         recView: { list: 'List', group: 'Grouped' },
+        mistake: {
+          title: 'Mistake book',
+          empty: 'No entries yet. The book lives in D:\\Record.dsh\\DSH错题本.',
+          scene: 'Situation',
+          what: 'What went wrong',
+          lesson: 'Lesson',
+          times: '×{n}',
+          hint: 'Only judgement errors a next attempt can avoid; environment limits are excluded.'
+        },
         status: {
           title: 'DSH status',
           axes: { throughput: 'Throughput', stability: 'Stability', responsiveness: 'Responsiveness', load: 'Load', quality: 'Session quality' },
@@ -905,6 +923,64 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * The mistake book: judgement errors the assistant made, grouped by kind.
+     *
+     * Collapsed by default on purpose — the useful signal at a glance is "what
+     * kind of mistake do I keep making", and the full situation ("题目") is one
+     * click away when a lesson actually needs re-reading.
+     */
+    function MistakeCard({ list, t }) {
+      const [open, setOpen] = useState({});
+      if (!Array.isArray(list) || list.length === 0) {
+        return h(Card, { title: t('mistake.title') },
+          h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 10 } }, t('mistake.empty'))
+        );
+      }
+      const byCat = new Map();
+      for (const m of list) {
+        const c = Number(m.count) > 0 ? Number(m.count) : 1;
+        const g = byCat.get(m.cat) || { cat: m.cat, count: 0, items: [] };
+        g.count += c;
+        g.items.push(m);
+        byCat.set(m.cat, g);
+      }
+      const cats = [...byCat.values()].sort((a, b) => b.count - a.count);
+      return h(Card, { title: t('mistake.title'), note: list.length + ' / ' + cats.length },
+        cats.map(g => {
+          const isOpen = open[g.cat] === true;
+          return h('div', {
+            key: g.cat,
+            style: { borderTop: '1px solid var(--dsw-alias-border-l1)', paddingTop: 3 }
+          },
+            h('button', {
+              type: 'button',
+              onClick: () => setOpen(p => ({ ...p, [g.cat]: !isOpen })),
+              style: {
+                width: '100%', display: 'flex', alignItems: 'center', gap: 6,
+                border: 'none', background: 'none', cursor: 'pointer',
+                padding: '3px 0', textAlign: 'left'
+              }
+            },
+              h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', width: 8, flex: '0 0 auto' } }, isOpen ? '▾' : '▸'),
+              h('span', { style: { fontSize: 10.5, fontWeight: 700, color: 'var(--dsw-alias-label-primary)', flex: 1 } }, g.cat),
+              h('span', { style: { fontSize: 10, fontWeight: 800, color: '#dc2626' } }, t('mistake.times', { n: g.count }))
+            ),
+            isOpen
+              ? h('div', { style: { padding: '2px 0 6px 14px' } },
+                  g.items.map((m, i) => h('div', { key: i, style: { marginBottom: 6, fontSize: 9.5, lineHeight: 1.55 } },
+                    h('div', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('mistake.scene') + ': ' + (m.scene || '—')),
+                    h('div', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, t('mistake.what') + ': ' + (m.mistake || '—')),
+                    h('div', { style: { color: 'var(--dsw-alias-state-success-primary)' } }, t('mistake.lesson') + ': ' + (m.lesson || '—'))
+                  ))
+                )
+              : null
+          );
+        }),
+        h('div', { style: { marginTop: 6, fontSize: 9, color: 'var(--dsw-alias-label-dimmed)' } }, t('mistake.hint'))
+      );
+    }
+
     function Card({ title, children, note, accent, action, defaultOpen }) {
       const [open, setOpen] = useState(defaultOpen !== false);
       const bar = accent || 'linear-gradient(90deg,#2563eb,#7c3aed 55%,#059669)';
@@ -973,7 +1049,7 @@ window.__ModuleLoader__.load({
      * never disagree about what the latest operation is.
      */
     function useOps(pickedId, tick) {
-      const [remote, setRemote] = useState({ sessions: [], sessionId: null, ops: [], status: null, warning: '', error: '', loading: true });
+      const [remote, setRemote] = useState({ sessions: [], sessionId: null, ops: [], status: null, mistakes: [], warning: '', error: '', loading: true });
       useEffect(() => {
         let alive = true;
         let timer = null;
@@ -994,6 +1070,7 @@ window.__ModuleLoader__.load({
               // The shape changed in v1.19.0: the fleet axes moved under `total`,
               // so a guard on a top-level `axes` would discard every payload.
               status: data.status && data.status.total && data.status.total.axes ? data.status : null,
+              mistakes: Array.isArray(data.mistakes) ? data.mistakes : [],
               warning: typeof data.warning === 'string' ? data.warning : '',
               error: data.ok === false ? String(data.error || 'error') : '',
               loading: false
@@ -1406,6 +1483,7 @@ window.__ModuleLoader__.load({
         ),
 
         h(StatusCard, { status: remote.status, t }),
+        h(MistakeCard, { list: remote.mistakes, t }),
 
         h(Card, {
           title: t('radar'),

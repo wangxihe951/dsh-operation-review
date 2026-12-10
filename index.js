@@ -561,6 +561,57 @@ function classifyMistake(op) {
   return '失败';
 }
 
+/** The assistant-maintained mistake book. See its README for the entry format. */
+const MISTAKE_BOOK = path.join('D:\\Record.dsh\\DSH错题本', 'mistakes.jsonl');
+
+function readMistakeBook() {
+  try {
+    if (!fs.existsSync(MISTAKE_BOOK)) return [];
+    const text = fs.readFileSync(MISTAKE_BOOK, 'utf8');
+    const out = [];
+    for (const line of text.split('\n')) {
+      if (line.trim() === '') continue;
+      try {
+        const m = JSON.parse(line);
+        if (m && typeof m.cat === 'string' && m.cat !== '') out.push(m);
+      } catch { /* one bad line must not void the whole book */ }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+let mistakeCache = { at: 0, text: '' };
+
+/**
+ * One compact line for the prompt: category and count only.
+ *
+ * The full "题目" (the situation an entry was learned in) stays in the file. It
+ * is what makes a lesson reusable, but re-sending scenes every model step would
+ * cost tokens for no gain — the prompt only needs to make a repeated slip
+ * recognisable at the moment it is about to happen again.
+ */
+function mistakeBrief() {
+  const now = Date.now();
+  if (now - mistakeCache.at < 15000) return mistakeCache.text;
+  let text = '';
+  const list = readMistakeBook();
+  if (list.length) {
+    const byCat = new Map();
+    for (const m of list) {
+      const c = Number(m.count) > 0 ? Number(m.count) : 1;
+      const g = byCat.get(m.cat) || { cat: m.cat, count: 0 };
+      g.count += c;
+      byCat.set(m.cat, g);
+    }
+    const top = [...byCat.values()].sort((a, b) => b.count - a.count).slice(0, 3);
+    if (top.length) text = '错题: ' + top.map(g => g.cat + '×' + g.count).join('; ') + '.';
+  }
+  mistakeCache = { at: now, text };
+  return text;
+}
+
 function buildBrief(events) {
   try {
     if (!Array.isArray(events) || events.length === 0) return '';
@@ -708,6 +759,7 @@ export function apply(ctx) {
           ops,
           source,
           status: buildDshStatus(disk, pickId, pickedEvents, ops),
+          mistakes: readMistakeBook(),
           warning
         });
       } catch (e) {
@@ -806,9 +858,12 @@ export function apply(ctx) {
         c.effect(() => prompt.section({
           name: 'session:operation-review',
           order: 9000,
-          text: '{{dsh_operation_review_brief}}'
+          text: '{{dsh_operation_review_brief}} {{dsh_operation_review_mistakes}}'
         }), 'dsh-operation-review: prompt section');
         c.effect(() => prompt.variable('dsh_operation_review_brief', () => readBrief(agent)), 'dsh-operation-review: prompt variable');
+        // The mistake book is a file on disk the assistant maintains itself; its
+        // value is that it survives sessions, so it is read live, not snapshotted.
+        c.effect(() => prompt.variable('dsh_operation_review_mistakes', () => mistakeBrief()), 'dsh-operation-review: mistake variable');
       });
     } catch { /* a prompt failure must never break the agent */ }
   });
