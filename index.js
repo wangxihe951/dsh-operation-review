@@ -564,6 +564,78 @@ function classifyMistake(op) {
 /** The assistant-maintained mistake book. See its README for the entry format. */
 const MISTAKE_BOOK = path.join('D:\\Record.dsh\\DSH错题本', 'mistakes.jsonl');
 
+/**
+ * Raw material for the audit pass: a compact stream of what just happened, plus
+ * the user turns that framed it.
+ *
+ * The plugin writes this because it is the only party that can decode every
+ * Session log cheaply. An auditor that had to decompress and parse those logs
+ * itself would burn far more tokens than it spends judging, and would duplicate
+ * parsing that already exists here.
+ */
+const PENDING_FILE = path.join('D:\\Record.dsh\\DSH错题本', 'pending.jsonl');
+const PENDING_WINDOW = 40;
+let lastPendingWrite = 0;
+
+/**
+ * DSH prepends context blocks (persona, recalled memories, reminders) to a user
+ * turn. An auditor reading those as "what the user asked" would judge the wrong
+ * thing, so strip them and keep only the human sentence.
+ */
+function cleanUserText(raw) {
+  let s = String(raw || '');
+  s = s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ');
+  s = s.replace(/<relevant-memories>[\s\S]*?<\/relevant-memories>/g, ' ');
+  s = s.replace(/<user-persona>[\s\S]*?<\/user-persona>/g, ' ');
+  s = s.replace(/<scene-navigation>[\s\S]*?<\/scene-navigation>/g, ' ');
+  s = s.replace(/<memory-tools-guide>[\s\S]*?<\/memory-tools-guide>/g, ' ');
+  s = s.replace(/Time sampled[^\n]*/g, ' ');
+  s = s.replace(/Browser time zone[^\n]*/g, ' ');
+  s = s.replace(/This is an automatically generated checkpoint[\s\S]*/g, ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function maybeWritePending(events) {
+  const now = Date.now();
+  if (now - lastPendingWrite < 60000) return; // at most once a minute
+  lastPendingWrite = now;
+  try {
+    const all = foldOps(events);
+    if (all.length === 0) return;
+    const window = all.slice(-PENDING_WINDOW);
+    const users = [];
+    for (const ev of events) {
+      if (ev.type !== 'user/message') continue;
+      // user/message carries role and content straight on data — unlike
+      // tool/result, which wraps them in data.message. Reading the wrong shape
+      // is why the first export had zero user turns.
+      const d = ev.data && typeof ev.data === 'object' ? ev.data : undefined;
+      if (!d || d.role !== 'user') continue;
+      let text = '';
+      if (typeof d.content === 'string') text = d.content;
+      else if (Array.isArray(d.content)) {
+        text = d.content.map(p => (p && typeof p.text === 'string' ? p.text : '')).filter(Boolean).join(' ');
+      }
+      text = cleanUserText(text);
+      if (text) users.push({ t: Number(ev.time) || 0, text: text.slice(0, 160) });
+    }
+    const payload = {
+      generatedAt: new Date().toISOString(),
+      windowOps: window.length,
+      userTurns: users.slice(-8),
+      ops: window.map(o => ({
+        t: o.ts,
+        tool: shortTool(o.what),
+        ok: o.status === 'ok',
+        where: String(o.where || '').slice(0, 80),
+        detail: String(o.detail || '').slice(0, 100),
+        err: o.status === 'fail' ? String(o.errorText || o.reason || '').replace(/\s+/g, ' ').slice(0, 140) : ''
+      }))
+    };
+    fs.writeFileSync(PENDING_FILE, JSON.stringify(payload, null, 1) + '\n', 'utf8');
+  } catch { /* pending material is best-effort; never break the prompt path */ }
+}
+
 function readMistakeBook() {
   try {
     if (!fs.existsSync(MISTAKE_BOOK)) return [];
@@ -615,6 +687,9 @@ function mistakeBrief() {
 function buildBrief(events) {
   try {
     if (!Array.isArray(events) || events.length === 0) return '';
+    // Side effect, throttled to once a minute: keep the audit material fresh for
+    // the scheduled auditor without writing on every model step.
+    maybeWritePending(events);
     const all = foldOps(events);
     if (all.length < BRIEF_MIN) return '';
     const ops = all.slice(-BRIEF_WINDOW);
