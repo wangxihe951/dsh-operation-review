@@ -297,53 +297,80 @@ function median(arr) {
  */
 const analysisCache = new Map();
 
-function analyzeSession(entry) {
+/**
+ * Decode a Session log.
+ *
+ * Uses the streaming decoder rather than `zstdDecompressSync`: DSH itself reads
+ * these logs with `createZstdDecompress`, and the synchronous call returned an
+ * empty buffer inside the Electron host while working in plain Node — which is
+ * why every Session reported zero operations.
+ */
+async function decodeSessionLog(file) {
+  const buf = await fs.promises.readFile(file);
+  if (typeof zlib.createZstdDecompress !== 'function') {
+    throw new Error('no-stream-zstd-api');
+  }
+  return await new Promise((resolve, reject) => {
+    const chunks = [];
+    const dec = zlib.createZstdDecompress();
+    dec.on('data', c => chunks.push(c));
+    dec.on('end', () => resolve(Buffer.concat(chunks)));
+    dec.on('error', reject);
+    dec.end(buf);
+  });
+}
+
+async function analyzeSession(entry) {
   const id = entry.id;
   const size = Number(entry.size) || 0;
   const mtime = Number(entry.updatedAt) || 0;
   const hit = analysisCache.get(id);
   if (hit && hit.size === size && hit.mtime === mtime) return hit;
+  return analyzeSessionFresh(entry);
+}
+
+async function analyzeSessionFresh(entry) {
+  const id = entry.id;
+  const size = Number(entry.size) || 0;
+  const mtime = Number(entry.updatedAt) || 0;
 
   const base = { id, title: entry.title || '', size, mtime };
   let result;
   try {
-    // Decode here rather than through readEventsFromDisk so a failure has a
-    // reason instead of collapsing into an empty array: "every Session shows 0
-    // operations" is unactionable without knowing whether the read, the decode
-    // or the parse failed.
+    // A failure must carry a reason: "every Session shows 0 operations" is
+    // unactionable without knowing whether the read, the decode or the parse
+    // failed — and the previous silent catch is exactly what hid this bug.
     let events = [];
     let diag = '';
+    let title = entry.title || '';
     if (!entry.file) {
       diag = 'no-file';
     } else {
       try {
-        const buf = fs.readFileSync(entry.file);
-        let text;
-        if (typeof zlib.zstdDecompressSync !== 'function') {
-          diag = 'no-zstd-api';
-          text = '';
-        } else {
-          try {
-            text = zlib.zstdDecompressSync(buf).toString('utf8');
-          } catch (de) {
-            diag = 'decompress:' + (de && de.message ? de.message : String(de));
-            text = '';
-          }
-        }
+        const buf = await decodeSessionLog(entry.file);
+        const text = buf.toString('utf8');
         for (const line of text.split('\n')) {
           if (line === '') continue;
           try {
             const rec = JSON.parse(line);
             const ev = rec && rec.event && typeof rec.event === 'object' ? rec.event : rec;
-            if (ev && typeof ev.type === 'string' && typeof ev.seq === 'number') events.push(ev);
+            if (!ev || typeof ev.type !== 'string') continue;
+            // The readable name lives in a session/title event, not in the
+            // directory or the header — without it every row shows a hex id.
+            if (ev.type === 'session/title' && ev.data && typeof ev.data.title === 'string' && ev.data.title) {
+              title = ev.data.title;
+              continue;
+            }
+            if (typeof ev.seq === 'number') events.push(ev);
           } catch { /* one bad line must not void the log */ }
         }
         events.sort((a, b) => a.seq - b.seq);
-        if (events.length === 0 && diag === '') diag = 'decoded-empty';
+        if (events.length === 0) diag = 'decoded-empty(text=' + text.length + ')';
       } catch (fe) {
-        diag = 'fs:' + (fe && fe.message ? fe.message : String(fe));
+        diag = 'decode:' + (fe && fe.message ? fe.message : String(fe));
       }
     }
+    base.title = title;
     const ops = foldOps(events);
     const n = ops.length;
     if (n === 0) {
@@ -393,8 +420,14 @@ function analyzeSession(entry) {
         opsPerMin
       };
     }
-  } catch {
-    result = { ...base, ops: 0, ok: 0, events: 0, grade: null, score: null, axes: null, speedMs: 0, opsPerMin: 0 };
+  } catch (e) {
+    // Never swallow silently: this catch is what hid the real cause while every
+    // Session reported zero operations.
+    result = {
+      ...base, ops: 0, ok: 0, events: 0, grade: null, score: null, axes: null,
+      speedMs: 0, opsPerMin: 0,
+      diag: 'throw:' + (e && e.message ? e.message : String(e))
+    };
   }
   analysisCache.set(id, result);
   return result;
@@ -423,7 +456,7 @@ function readArchivedIds() {
  *     responsiveness, load and quality. They are NOT the Session axes averaged;
  *     averaging them would hide exactly what a fleet view is for.
  */
-function buildDshStatus(disk, currentId, currentEvents, currentOps) {
+async function buildDshStatus(disk, currentId, currentEvents, currentOps) {
   const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
   const archived = readArchivedIds();
   const all = Array.isArray(disk) ? disk : [];
@@ -435,7 +468,7 @@ function buildDshStatus(disk, currentId, currentEvents, currentOps) {
   let currentAnalysis = null;
   if (currentId !== undefined && currentEvents && currentEvents.length) {
     const entry = all.find(d => d.id === currentId);
-    currentAnalysis = analyzeSession({
+    currentAnalysis = await analyzeSession({
       id: currentId,
       title: entry ? entry.title : '',
       size: entry ? entry.size : 0,
@@ -460,9 +493,10 @@ function buildDshStatus(disk, currentId, currentEvents, currentOps) {
     }
   }
 
-  const rows = visible.map(d => {
-    const a = (currentAnalysis && d.id === currentId) ? currentAnalysis : analyzeSession(d);
-    return {
+  const rows = [];
+  for (const d of visible) {
+    const a = (currentAnalysis && d.id === currentId) ? currentAnalysis : await analyzeSession(d);
+    rows.push({
       id: a.id,
       title: a.title || '',
       ops: a.ops,
@@ -476,13 +510,19 @@ function buildDshStatus(disk, currentId, currentEvents, currentOps) {
       sizeMB: Math.round((a.size / 1048576) * 10) / 10,
       diag: a.diag || '',
       current: d.id === currentId
-    };
-  }).sort((a, b) => (b.ops - a.ops) || String(a.id).localeCompare(String(b.id)));
+    });
+  }
+  rows.sort((a, b) => (b.ops - a.ops) || String(a.id).localeCompare(String(b.id)));
+
+  // A Session created and never used has no operations and no title; listing it
+  // reads as a phantom Session that does not exist in the sidebar.
+  const listed = rows.filter(r => r.ops > 0 || r.title !== '');
+  const usable = listed.length ? listed : rows;
 
   // ---- fleet aggregates ----
   let totalOps = 0, totalOk = 0, totalBytes = 0;
   let speedWeighted = 0, speedWeight = 0, scoreSum = 0, scoreCount = 0;
-  for (const r of rows) {
+  for (const r of usable) {
     totalOps += r.ops;
     totalOk += r.ok;
     totalBytes += r.sizeMB * 1048576;
@@ -515,12 +555,12 @@ function buildDshStatus(disk, currentId, currentEvents, currentOps) {
   const quality = clamp(avgScore);
 
   return {
-    sessions: rows,
+    sessions: usable,
     archived: archivedCount,
     total: {
       axes: { throughput, stability, responsiveness, load, quality },
       measures: {
-        sessionsVisible: rows.length,
+        sessionsVisible: usable.length,
         sessionsArchived: archivedCount,
         totalMB,
         totalOps,
@@ -833,7 +873,7 @@ export function apply(ctx) {
           sessionId: pickId === undefined ? null : pickId,
           ops,
           source,
-          status: buildDshStatus(disk, pickId, pickedEvents, ops),
+          status: await buildDshStatus(disk, pickId, pickedEvents, ops),
           mistakes: readMistakeBook(),
           warning
         });
