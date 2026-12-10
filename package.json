@@ -1,6 +1,6 @@
 {
   "name": "dsh-operation-review",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "type": "module",
   "repository": {
     "type": "git",
@@ -15,7 +15,7 @@
     "observability",
     "radar"
   ],
-  "description": "Read-only operation journal: records the tool calls in a Session, scores them on five weighted axes with an S–E grade, and presents a radar chart both in a sidebar panel and in a draggable floating widget.",
+  "description": "Read-only operation journal: reads committed Session logs, folds tool calls into one row per operation, scores five weighted axes with an S-E grade, and shows a radar chart in a sidebar panel plus a draggable floating widget.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
