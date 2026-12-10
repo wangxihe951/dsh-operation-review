@@ -53,15 +53,23 @@ window.__ModuleLoader__.load({
         recView: { list: '列表', group: '分组' },
         status: {
           title: 'DSH 状态',
-          axes: { speed: '响应速度', throughput: '处理效率', stability: '稳定性', context: '上下文健康', resource: '资源占用' },
-          short: { speed: '速', throughput: '效', stability: '稳', context: '上', resource: '存' },
+          axes: { throughput: '吞吐量', stability: '稳定性', responsiveness: '响应速度', load: '负载', quality: '会话质量' },
+          short: { throughput: '吞', stability: '稳', responsiveness: '响', load: '载', quality: '质' },
           measure: {
-            speed: '中位 {ms}ms · 行业 p50 {ref}ms',
-            throughput: '{n} 次/分',
+            throughput: '{n} 次操作',
             stability: '{p}% 成功',
-            context: '当前 {n} 条事件',
-            resource: '{mb} MB 内存'
+            responsiveness: '中位 {ms}ms · 行业 p50 {ref}ms',
+            load: '{sessions} 个会话 · {mb} MB',
+            quality: '平均 {score} 分'
           },
+          sessionsTitle: '会话评级',
+          expand: '展开五项',
+          collapse: '收起',
+          noOps: '无操作',
+          currentMark: '当前',
+          archivedNote: '已排除 {n} 个归档会话（不计入任何统计）。',
+          overallTitle: '整机总评',
+          overallNote: '与上面会话级的五维不同：这五项只在整机层面成立。',
           fleet: '这台 DSH 共 {sessions} 个会话、合计 {total} MB，最长 {longest} MB；它们不进入当前对话，因此不计入评分。',
           fleetNote: '评分只按当前会话算——其他会话的历史不会进入模型上下文。',
           verdict: { better: '优于行业', even: '接近行业', worse: '低于行业', na: '—' },
@@ -160,15 +168,23 @@ window.__ModuleLoader__.load({
         recView: { list: 'List', group: 'Grouped' },
         status: {
           title: 'DSH status',
-          axes: { speed: 'Response speed', throughput: 'Throughput', stability: 'Stability', context: 'Context health', resource: 'Memory use' },
-          short: { speed: 'Spd', throughput: 'Tpt', stability: 'Sta', context: 'Ctx', resource: 'Mem' },
+          axes: { throughput: 'Throughput', stability: 'Stability', responsiveness: 'Responsiveness', load: 'Load', quality: 'Session quality' },
+          short: { throughput: 'Tpt', stability: 'Sta', responsiveness: 'Rsp', load: 'Lod', quality: 'Qly' },
           measure: {
-            speed: 'median {ms}ms · industry p50 {ref}ms',
-            throughput: '{n} ops/min',
+            throughput: '{n} operations',
             stability: '{p}% success',
-            context: 'current Session: {n} events',
-            resource: '{mb} MB RSS'
+            responsiveness: 'median {ms}ms · industry p50 {ref}ms',
+            load: '{sessions} Sessions · {mb} MB',
+            quality: 'average {score}'
           },
+          sessionsTitle: 'Session grades',
+          expand: 'Show five axes',
+          collapse: 'Collapse',
+          noOps: 'no operations',
+          currentMark: 'current',
+          archivedNote: '{n} archived Sessions excluded from every figure.',
+          overallTitle: 'Whole-DSH review',
+          overallNote: 'Not the Session axes averaged: these five only exist at fleet level.',
           fleet: 'This DSH holds {sessions} Sessions, {total} MB total, largest {longest} MB; they never enter this conversation, so they are not scored.',
           fleetNote: 'The score is per-Session: history from other Sessions does not enter the model context.',
           verdict: { better: 'faster than industry', even: 'near industry', worse: 'slower than industry', na: '—' },
@@ -294,7 +310,7 @@ window.__ModuleLoader__.load({
      * that one asks "how good were the actions", this one asks "how healthy is this
      * instance right now". Every value comes from the Host's measurements.
      */
-    const STATUS_AXES = ['speed', 'throughput', 'stability', 'context', 'resource'];
+    const STATUS_AXES = ['throughput', 'stability', 'responsiveness', 'load', 'quality'];
 
     /**
      * Grade system. A single weighted score folds the five axes, then maps to one
@@ -314,6 +330,8 @@ window.__ModuleLoader__.load({
       { key: 'D', min: 45, color: '#ea580c', bg: 'linear-gradient(135deg,#f97316,#c2410c)', label: '偏低' },
       { key: 'E', min: -1, color: '#dc2626', bg: 'linear-gradient(135deg,#ef4444,#b91c1c)', label: '需改进' }
     ];
+    /** Grade letter -> colour, for the compact per-Session badge. */
+    const GRADE_COLOR = Object.fromEntries(GRADES.map(g => [g.key, g.color]));
     function weightedScore(axes) {
       let sum = 0, wsum = 0;
       for (const a of AXES) {
@@ -744,97 +762,145 @@ window.__ModuleLoader__.load({
      * Session and this process; the only external figure is the latency band from
      * a published sandbox benchmark, quoted with its source and sample size.
      */
+    /**
+     * DSH status: one graded row per visible Session, and a whole-machine radar
+     * underneath. A Session row expands to its own five axes; those axes are the
+     * operation-review axes, so a row means what the rest of the panel means. The
+     * machine radar uses different axes, because averaging the Session axes would
+     * hide what a fleet view exists to show.
+     */
     function StatusCard({ status, t }) {
-      // Always render the card so a missing payload is visible as empty state
-      // instead of silently vanishing — that is what made the first attempt look
-      // like "the feature was never added".
-      if (!status || !status.axes) {
+      const [open, setOpen] = useState({});
+      if (!status || !status.total || !status.total.axes) {
         return h(Card, { title: t('status.title') },
           h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 10 } }, t('status.empty'))
         );
       }
-      const m = status.measures || {};
-      const ref = status.reference || {};
-      const n = ref.runs;
+
+      const rows = Array.isArray(status.sessions) ? status.sessions : [];
+      const total = status.total;
+      const m = total.measures || {};
+      const ref = total.reference || {};
 
       const measureFor = (a) => {
-        if (a === 'speed') return t('status.measure.speed', { ms: m.speedMs || 0, ref: ref.p50 || 0 });
-        if (a === 'throughput') return t('status.measure.throughput', { n: m.opsPerMin || 0 });
+        if (a === 'throughput') return t('status.measure.throughput', { n: m.totalOps || 0 });
         if (a === 'stability') return t('status.measure.stability', { p: m.okRate || 0 });
-        if (a === 'context') return t('status.measure.context', { n: m.ctxEvents || 0 });
-        return t('status.measure.resource', { mb: m.rssMB || 0 });
+        if (a === 'responsiveness') return t('status.measure.responsiveness', { ms: m.speedMs || 0, ref: ref.p50 || 0 });
+        if (a === 'load') return t('status.measure.load', { sessions: m.sessionsVisible || 0, mb: m.totalMB || 0 });
+        return t('status.measure.quality', { score: m.avgScore || 0 });
       };
-      // Only latency has a published counterpart; the rest are absolute readings.
-      const verdictFor = (a) => {
-        if (a !== 'speed' || !m.speedMs) return '';
-        if (m.speedMs <= ref.p50) return t('status.verdict.better');
-        if (m.speedMs <= ref.p95) return t('status.verdict.even');
-        return t('status.verdict.worse');
-      };
+
+      const verdict = m.speedMs > 0
+        ? (m.speedMs <= ref.p50 ? t('status.verdict.better')
+          : m.speedMs <= ref.p95 ? t('status.verdict.even')
+          : t('status.verdict.worse'))
+        : '';
 
       return h(Card, {
         title: t('status.title'),
-        note: m.opsPerMin ? t('status.measure.throughput', { n: m.opsPerMin }) : null
+        note: rows.length + ' / ' + (m.totalMB || 0) + ' MB'
       },
+        // ---- per-Session grades ----
+        h('div', { style: { fontSize: 10, fontWeight: 700, color: 'var(--dsw-alias-label-secondary)', marginBottom: 4 } }, t('status.sessionsTitle')),
+        rows.length === 0
+          ? h('div', { style: { fontSize: 10, color: 'var(--dsw-alias-label-tertiary)' } }, t('status.empty'))
+          : h('div', null, rows.map(s => {
+              const isOpen = open[s.id] === true;
+              const g = s.grade || '-';
+              const colour = GRADE_COLOR[g] || 'var(--dsw-alias-label-tertiary)';
+              return h('div', { key: s.id, style: { borderTop: '1px solid var(--dsw-alias-border-l1)', paddingTop: 3 } },
+                h('button', {
+                  type: 'button',
+                  onClick: () => setOpen(p => ({ ...p, [s.id]: !isOpen })),
+                  style: {
+                    width: '100%', display: 'flex', alignItems: 'center', gap: 6,
+                    border: 'none', background: 'none', cursor: 'pointer',
+                    padding: '3px 0', textAlign: 'left'
+                  }
+                },
+                  h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', width: 8, flex: '0 0 auto' } }, isOpen ? '▾' : '▸'),
+                  h('span', {
+                    style: {
+                      width: 20, height: 20, lineHeight: '20px', textAlign: 'center',
+                      borderRadius: 5, background: colour, color: '#fff',
+                      fontWeight: 900, fontSize: 11, flex: '0 0 auto'
+                    }
+                  }, g),
+                  h('span', { style: { fontSize: 10.5, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                    (s.title ? s.title : s.id.slice(0, 8)) + (s.current ? ' · ' + t('status.currentMark') : '')
+                  ),
+                  h('span', { style: { fontSize: 9.5, color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap' } },
+                    s.ops > 0 ? s.ops + ' · ' + s.sizeMB + 'MB' : t('status.noOps')
+                  )
+                ),
+                isOpen
+                  ? h('div', { style: { padding: '4px 0 6px 14px' } },
+                      s.axes
+                        ? h('div', { style: { display: 'flex', justifyContent: 'center' } },
+                            h(Radar, { axes: s.axes, t, size: 150, compact: true }))
+                        : null,
+                      s.axes
+                        ? h('div', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', textAlign: 'center', marginTop: 2 } },
+                            AXES.map(a => t('axes.' + a) + ' ' + s.axes[a]).join(' · '))
+                        : h('div', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)' } }, t('status.noOps')),
+                      s.score !== null && s.score !== undefined
+                        ? h('div', { style: { fontSize: 9, color: 'var(--dsw-alias-label-tertiary)', textAlign: 'center', marginTop: 2 } },
+                            t('grade.weighted', { n: s.score }))
+                        : null
+                    )
+                  : null
+              );
+            })),
+
+        // ---- whole-machine review ----
+        h('div', {
+          style: {
+            marginTop: 10, paddingTop: 8,
+            borderTop: '2px solid var(--dsw-alias-border-l2)',
+            fontSize: 10, fontWeight: 700, color: 'var(--dsw-alias-label-primary)'
+          }
+        }, t('status.overallTitle')),
+        h('div', { style: { fontSize: 9, color: 'var(--dsw-alias-label-dimmed)', marginBottom: 4 } }, t('status.overallNote')),
         h('div', { style: { display: 'flex', justifyContent: 'center' } },
           h(Radar, {
-            axes: status.axes,
+            axes: total.axes,
             t,
+            size: 200,
             axisKeys: STATUS_AXES,
             labelOf: (a, compact) => (compact ? t('status.short.' + a) : t('status.axes.' + a))
           })
         ),
-        h('div', { style: { marginTop: 6 } },
-          STATUS_AXES.map((a, i) => {
-            const colour = MINI_COLORS[i];
-            const verdict = verdictFor(a);
-            return h('div', {
-              key: a,
-              style: {
-                display: 'flex', alignItems: 'baseline', gap: 7,
-                padding: '4px 0',
-                borderTop: '1px solid var(--dsw-alias-border-l1)'
-              }
-            },
-              h('span', { style: { fontSize: 10, fontWeight: 700, minWidth: 60, color: colour } }, t('status.axes.' + a)),
-              h('span', { style: { fontSize: 13, fontWeight: 800, minWidth: 26, color: colour } }, String(status.axes[a] === undefined ? 0 : status.axes[a])),
-              h('span', { style: { fontSize: 10, color: 'var(--dsw-alias-label-secondary)', flex: 1 } }, measureFor(a)),
-              verdict
-                ? h('span', {
-                    style: {
-                      fontSize: 9, fontWeight: 700, whiteSpace: 'nowrap',
-                      color: verdict === t('status.verdict.better') ? 'var(--dsw-alias-state-success-primary)'
-                        : verdict === t('status.verdict.worse') ? 'var(--dsw-alias-state-error-primary)'
-                        : 'var(--dsw-alias-state-warn-primary)'
-                    }
-                  }, verdict)
-                : null
-            );
-          })
+        h('div', { style: { marginTop: 4 } },
+          STATUS_AXES.map((a, i) => h('div', {
+            key: a,
+            style: { display: 'flex', alignItems: 'baseline', gap: 7, padding: '3px 0', borderTop: '1px solid var(--dsw-alias-border-l1)' }
+          },
+            h('span', { style: { fontSize: 10, fontWeight: 700, minWidth: 58, color: MINI_COLORS[i] } }, t('status.axes.' + a)),
+            h('span', { style: { fontSize: 12, fontWeight: 800, minWidth: 24, color: MINI_COLORS[i] } }, String(total.axes[a] === undefined ? 0 : total.axes[a])),
+            h('span', { style: { fontSize: 9.5, color: 'var(--dsw-alias-label-secondary)', flex: 1 } }, measureFor(a)),
+            a === 'responsiveness' && verdict
+              ? h('span', {
+                  style: {
+                    fontSize: 9, fontWeight: 700, whiteSpace: 'nowrap',
+                    color: verdict === t('status.verdict.better') ? 'var(--dsw-alias-state-success-primary)'
+                      : verdict === t('status.verdict.worse') ? 'var(--dsw-alias-state-error-primary)'
+                      : 'var(--dsw-alias-state-warn-primary)'
+                  }
+                }, verdict)
+              : null
+          ))
         ),
+        m.sessionsArchived > 0
+          ? h('div', { style: { marginTop: 5, fontSize: 9, color: 'var(--dsw-alias-label-dimmed)' } },
+              t('status.archivedNote', { n: m.sessionsArchived }))
+          : null,
         h('div', {
           style: {
             marginTop: 6, fontSize: 9, lineHeight: 1.5,
-            color: 'var(--dsw-alias-label-tertiary)'
-          }
-        }, t('status.fleet', {
-          sessions: m.sessionsTotal || 0,
-          total: m.totalMB || 0,
-          longest: m.longestMB || 0
-        })),
-        h('div', {
-          style: {
-            marginTop: 4, fontSize: 9, lineHeight: 1.5,
-            color: 'var(--dsw-alias-label-dimmed)'
-          }
-        }, t('status.fleetNote')),
-        h('div', {
-          style: {
-            marginTop: 8, fontSize: 9, lineHeight: 1.5,
             color: 'var(--dsw-alias-label-tertiary)',
-            borderTop: '1px dashed var(--dsw-alias-border-l1)', paddingTop: 6
+            borderTop: '1px dashed var(--dsw-alias-border-l1)', paddingTop: 5
           }
-        }, t('status.ref', { runs: n || '—', window: ref.window || '—', p50: ref.p50 || '—', p95: ref.p95 || '—' }))
+        }, t('status.ref', { runs: ref.runs || '—', window: ref.window || '—', p50: ref.p50 || '—', p95: ref.p95 || '—' }))
       );
     }
 

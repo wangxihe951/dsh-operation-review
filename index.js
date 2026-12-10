@@ -274,65 +274,174 @@ function median(arr) {
   return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
 }
 
-function computeStatus(events, ops, disk) {
-  const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
+/**
+ * Session-level analysis, cached per Session.
+ *
+ * Reading a Session log means decompressing it, so the result is memoised against
+ * the log's size and mtime: the panel polls every few seconds and must not
+ * re-decompress 10 MB on every tick.
+ */
+const analysisCache = new Map();
 
-  // Tool latency: tool/call -> its matching tool/result, in milliseconds.
-  const started = new Map();
-  const durations = [];
-  for (const ev of events) {
-    const data = ev.data && typeof ev.data === 'object' ? ev.data : undefined;
-    if (!data) continue;
-    const t = Number(ev.time);
-    if (!Number.isFinite(t)) continue;
-    if (ev.type === 'tool/call' && typeof data.callId === 'string') {
-      started.set(data.callId, t);
-    } else if (ev.type === 'tool/result') {
-      const msg = data.message && typeof data.message === 'object' ? data.message : undefined;
-      const id = typeof data.callId === 'string' ? data.callId
-        : (msg && typeof msg.toolCallId === 'string' ? msg.toolCallId : '');
-      const t0 = started.get(id);
-      if (t0 !== undefined && t > t0 && t - t0 < 30 * 60 * 1000) {
-        durations.push(t - t0);
-        started.delete(id);
-      }
-    }
-  }
-  const speedMs = median(durations.slice(-200));
+function analyzeSession(entry) {
+  const id = entry.id;
+  const size = Number(entry.size) || 0;
+  const mtime = Number(entry.updatedAt) || 0;
+  const hit = analysisCache.get(id);
+  if (hit && hit.size === size && hit.mtime === mtime) return hit;
 
-  // Throughput: operations per minute over the span of the measured window.
-  const recent = ops.slice(-60);
-  let opsPerMin = 0;
-  if (recent.length > 1) {
-    const spanMs = recent[recent.length - 1].ts - recent[0].ts;
-    if (spanMs > 0) opsPerMin = Math.round((recent.length / spanMs) * 60000 * 10) / 10;
-  }
-
-  const n = ops.length;
-  const okRate = n ? ops.filter(o => o.status === 'ok').length / n : 0;
-
-  // Context pressure. The score follows THIS Session, because that is the only
-  // history a model step carries — other Sessions never enter this context, so
-  // charging this one for them would be wrong. The fleet figures below are shown
-  // alongside so the overall load on this DSH is still visible.
-  const ctxEvents = events.length;
-
-  let sessionsTotal = 0;
-  let totalMB = 0;
-  let longestMB = 0;
+  const base = { id, title: entry.title || '', size, mtime };
+  let result;
   try {
-    const fleet = Array.isArray(disk) ? disk : diskSessions();
-    sessionsTotal = fleet.length;
-    let totalBytes = 0;
-    let longestBytes = 0;
-    for (const d of fleet) {
-      const s = Number(d.size) || 0;
-      totalBytes += s;
-      if (s > longestBytes) longestBytes = s;
+    const events = entry.file ? readEventsFromDisk(entry.file) : [];
+    const ops = foldOps(events);
+    const n = ops.length;
+    if (n === 0) {
+      result = { ...base, ops: 0, ok: 0, events: events.length, grade: null, score: null, axes: null, speedMs: 0, opsPerMin: 0 };
+    } else {
+      const perOp = ops.map(scoreOne);
+      const avg = k => Math.round(perOp.reduce((s, x) => s + x[k], 0) / n);
+      const axes = { eff: avg('eff'), info: avg('info'), exec: avg('exec'), result: avg('result'), risk: avg('risk') };
+      const g = gradeOf(axes);
+
+      // Latency: each tool/call to its matching tool/result.
+      const started = new Map();
+      const durations = [];
+      for (const ev of events) {
+        const data = ev.data && typeof ev.data === 'object' ? ev.data : undefined;
+        if (!data) continue;
+        const t = Number(ev.time);
+        if (!Number.isFinite(t)) continue;
+        if (ev.type === 'tool/call' && typeof data.callId === 'string') {
+          started.set(data.callId, t);
+        } else if (ev.type === 'tool/result') {
+          const msg = data.message && typeof data.message === 'object' ? data.message : undefined;
+          const cid = typeof data.callId === 'string' ? data.callId
+            : (msg && typeof msg.toolCallId === 'string' ? msg.toolCallId : '');
+          const t0 = started.get(cid);
+          if (t0 !== undefined && t > t0 && t - t0 < 30 * 60 * 1000) { durations.push(t - t0); started.delete(cid); }
+        }
+      }
+      const speedMs = median(durations.slice(-200));
+
+      const recent = ops.slice(-60);
+      let opsPerMin = 0;
+      if (recent.length > 1) {
+        const spanMs = recent[recent.length - 1].ts - recent[0].ts;
+        if (spanMs > 0) opsPerMin = Math.round((recent.length / spanMs) * 60000 * 10) / 10;
+      }
+
+      result = {
+        ...base,
+        ops: n,
+        ok: ops.filter(o => o.status === 'ok').length,
+        events: events.length,
+        grade: g.key,
+        score: g.score,
+        axes,
+        speedMs,
+        opsPerMin
+      };
     }
-    totalMB = Math.round((totalBytes / 1048576) * 10) / 10;
-    longestMB = Math.round((longestBytes / 1048576) * 10) / 10;
-  } catch { /* fleet figures stay zero */ }
+  } catch {
+    result = { ...base, ops: 0, ok: 0, events: 0, grade: null, score: null, axes: null, speedMs: 0, opsPerMin: 0 };
+  }
+  analysisCache.set(id, result);
+  return result;
+}
+
+/** Sessions the user has archived are not part of the live picture. */
+function readArchivedIds() {
+  try {
+    const file = path.join(dshHome(), 'storages', 'workspace.json');
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const list = j && j.global && Array.isArray(j.global.archivedSessionIds) ? j.global.archivedSessionIds : [];
+    // Stored ids carry a "session-" prefix; directory names do not.
+    return new Set(list.map(x => String(x).replace(/^session-/, '')));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * DSH-wide status.
+ *
+ * Two different questions, deliberately kept apart:
+ *   - per Session: how good the operations in it were (the same five axes as the
+ *     operation review, so a Session row means what the panel means);
+ *   - whole DSH: five axes that only exist at fleet level — throughput, stability,
+ *     responsiveness, load and quality. They are NOT the Session axes averaged;
+ *     averaging them would hide exactly what a fleet view is for.
+ */
+function buildDshStatus(disk, currentId, currentEvents, currentOps) {
+  const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
+  const archived = readArchivedIds();
+  const all = Array.isArray(disk) ? disk : [];
+
+  const visible = all.filter(d => !archived.has(d.id));
+  const archivedCount = all.length - visible.length;
+
+  // Current Session is already parsed by the caller; reuse it instead of re-reading.
+  let currentAnalysis = null;
+  if (currentId !== undefined && currentEvents && currentEvents.length) {
+    const entry = all.find(d => d.id === currentId);
+    currentAnalysis = analyzeSession({
+      id: currentId,
+      title: entry ? entry.title : '',
+      size: entry ? entry.size : 0,
+      updatedAt: entry ? entry.updatedAt : Date.now(),
+      file: null
+    });
+    // Override with the already-computed facts: analyzeSession had no file to read.
+    if (currentOps && currentOps.length) {
+      const perOp = currentOps.map(scoreOne);
+      const avg = k => Math.round(perOp.reduce((s, x) => s + x[k], 0) / currentOps.length);
+      const axes = { eff: avg('eff'), info: avg('info'), exec: avg('exec'), result: avg('result'), risk: avg('risk') };
+      const g = gradeOf(axes);
+      currentAnalysis = {
+        ...currentAnalysis,
+        ops: currentOps.length,
+        ok: currentOps.filter(o => o.status === 'ok').length,
+        events: currentEvents.length,
+        grade: g.key,
+        score: g.score,
+        axes
+      };
+    }
+  }
+
+  const rows = visible.map(d => {
+    const a = (currentAnalysis && d.id === currentId) ? currentAnalysis : analyzeSession(d);
+    return {
+      id: a.id,
+      title: a.title || '',
+      ops: a.ops,
+      ok: a.ok,
+      events: a.events,
+      grade: a.grade,
+      score: a.score,
+      axes: a.axes,
+      speedMs: a.speedMs,
+      opsPerMin: a.opsPerMin,
+      sizeMB: Math.round((a.size / 1048576) * 10) / 10,
+      current: d.id === currentId
+    };
+  }).sort((a, b) => (b.ops - a.ops) || String(a.id).localeCompare(String(b.id)));
+
+  // ---- fleet aggregates ----
+  let totalOps = 0, totalOk = 0, totalBytes = 0;
+  let speedWeighted = 0, speedWeight = 0, scoreSum = 0, scoreCount = 0;
+  for (const r of rows) {
+    totalOps += r.ops;
+    totalOk += r.ok;
+    totalBytes += r.sizeMB * 1048576;
+    if (r.speedMs > 0 && r.ops > 0) { speedWeighted += r.speedMs * r.ops; speedWeight += r.ops; }
+    if (r.score !== null && r.score !== undefined) { scoreSum += r.score; scoreCount += 1; }
+  }
+  const totalMB = Math.round((totalBytes / 1048576) * 10) / 10;
+  const okRate = totalOps ? totalOk / totalOps : 0;
+  const fleetSpeedMs = speedWeight > 0 ? Math.round(speedWeighted / speedWeight) : 0;
+  const avgScore = scoreCount ? Math.round(scoreSum / scoreCount) : 0;
 
   let rssMB = 0;
   try {
@@ -340,32 +449,37 @@ function computeStatus(events, ops, disk) {
     if (mu && Number.isFinite(mu.rss)) rssMB = Math.round(mu.rss / 1048576);
   } catch { rssMB = 0; }
 
-  // Piecewise against the published band: at or under p50 is 90-100, up to p95 is
-  // 60-90, beyond p95 falls off in proportion.
-  let speed;
-  if (!speedMs) speed = 0;
-  else if (speedMs <= SPEED_REF.p50) speed = clamp(90 + (SPEED_REF.p50 - speedMs) / SPEED_REF.p50 * 10);
-  else if (speedMs <= SPEED_REF.p95) speed = clamp(60 + (SPEED_REF.p95 - speedMs) / (SPEED_REF.p95 - SPEED_REF.p50) * 30);
-  else speed = clamp(60 * SPEED_REF.p95 / speedMs);
+  // Responsiveness reuses the published latency band.
+  let responsiveness;
+  if (!fleetSpeedMs) responsiveness = 0;
+  else if (fleetSpeedMs <= SPEED_REF.p50) responsiveness = clamp(90 + (SPEED_REF.p50 - fleetSpeedMs) / SPEED_REF.p50 * 10);
+  else if (fleetSpeedMs <= SPEED_REF.p95) responsiveness = clamp(60 + (SPEED_REF.p95 - fleetSpeedMs) / (SPEED_REF.p95 - SPEED_REF.p50) * 30);
+  else responsiveness = clamp(60 * SPEED_REF.p95 / fleetSpeedMs);
 
-  // 4-8 operations a minute is a healthy interactive pace.
-  const throughput = clamp(opsPerMin <= 0 ? 0 : opsPerMin >= 4 ? 100 : opsPerMin * 25);
+  const throughput = clamp(totalOps >= 1000 ? 100 : totalOps / 10);
   const stability = clamp(okRate * 100);
-  // More carried history is heavier: 500 events is free, then 1 point per 200.
-  const context = clamp(100 - Math.max(0, (ctxEvents - 500) / 200));
-  // Resident memory: 400 MB is free, then 1 point per 15 MB.
-  const resource = clamp(rssMB <= 0 ? 0 : 100 - Math.max(0, (rssMB - 400) / 15));
+  // Load: Sessions in view and the bytes they hold. Five Sessions and 20 MB are
+  // treated as free; beyond that the score falls away.
+  const load = clamp(100 - Math.max(0, rows.length - 5) * 8 - Math.max(0, totalMB - 20) * 5);
+  const quality = clamp(avgScore);
 
   return {
-    measures: {
-      speedMs, opsPerMin,
-      okRate: Math.round(okRate * 1000) / 10,
-      ctxEvents, rssMB,
-      sessionsTotal, totalMB, longestMB,
-      samples: durations.length
-    },
-    reference: SPEED_REF,
-    axes: { speed, throughput, stability, context, resource }
+    sessions: rows,
+    archived: archivedCount,
+    total: {
+      axes: { throughput, stability, responsiveness, load, quality },
+      measures: {
+        sessionsVisible: rows.length,
+        sessionsArchived: archivedCount,
+        totalMB,
+        totalOps,
+        okRate: Math.round(okRate * 1000) / 10,
+        speedMs: fleetSpeedMs,
+        avgScore,
+        rssMB
+      },
+      reference: SPEED_REF
+    }
   };
 }
 
@@ -495,7 +609,7 @@ export function apply(ctx) {
           sessionId: pickId === undefined ? null : pickId,
           ops,
           source,
-          status: computeStatus(pickedEvents, ops, disk),
+          status: buildDshStatus(disk, pickId, pickedEvents, ops),
           warning
         });
       } catch (e) {
