@@ -990,7 +990,9 @@ window.__ModuleLoader__.load({
               sessions: Array.isArray(data.sessions) ? data.sessions : [],
               sessionId: data.sessionId || null,
               ops: Array.isArray(data.ops) ? data.ops : [],
-              status: data.status && data.status.axes ? data.status : null,
+              // The shape changed in v1.19.0: the fleet axes moved under `total`,
+              // so a guard on a top-level `axes` would discard every payload.
+              status: data.status && data.status.total && data.status.total.axes ? data.status : null,
               warning: typeof data.warning === 'string' ? data.warning : '',
               error: data.ok === false ? String(data.error || 'error') : '',
               loading: false
