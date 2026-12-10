@@ -85,14 +85,19 @@ function diskSessions() {
 
 /** Parse one committed JSONL log into Session events. */
 function readEventsFromDisk(file) {
-  let text;
+  let text = '';
   try {
     const buf = fs.readFileSync(file);
-    try {
-      text = zlib.zstdDecompressSync(buf).toString('utf8');
-    } catch {
-      text = buf.toString('utf8');
+    // Same frame-per-append layout as decodeSessionLog; a single pass only
+    // returns the first frame, which made the log look almost empty.
+    const frames = splitZstdFrames(buf);
+    for (const f of frames) {
+      try {
+        const out = zlib.zstdDecompressSync(f);
+        if (out && out.length) text += out.toString('utf8');
+      } catch { /* skip a damaged frame, keep the rest */ }
     }
+    if (text === '') text = buf.toString('utf8');
   } catch {
     return [];
   }
@@ -301,24 +306,65 @@ const analysisCache = new Map();
 /**
  * Decode a Session log.
  *
- * Uses the streaming decoder rather than `zstdDecompressSync`: DSH itself reads
- * these logs with `createZstdDecompress`, and the synchronous call returned an
- * empty buffer inside the Electron host while working in plain Node — which is
- * why every Session reported zero operations.
+ * The log is written as a SEQUENCE of zstd frames (one per append), not as one
+ * stream: a real 377 KB file held 194 frames. A single decompress pass stops at
+ * the first frame boundary — that is why the panel decoded 242 bytes and then
+ * reported every Session as empty. Each frame is therefore inflated on its own
+ * and the plaintext concatenated.
  */
-async function decodeSessionLog(file) {
-  const buf = await fs.promises.readFile(file);
-  if (typeof zlib.createZstdDecompress !== 'function') {
-    throw new Error('no-stream-zstd-api');
+const ZSTD_MAGIC = [0x28, 0xb5, 0x2f, 0xfd];
+
+function splitZstdFrames(buf) {
+  const starts = [];
+  for (let i = 0; i <= buf.length - 4; i++) {
+    if (buf[i] === 0x28 && buf[i + 1] === 0xb5 && buf[i + 2] === 0x2f && buf[i + 3] === 0xfd) {
+      starts.push(i);
+      i += 3;
+    }
   }
-  return await new Promise((resolve, reject) => {
+  if (starts.length === 0) return [buf];
+  const out = [];
+  for (let k = 0; k < starts.length; k++) {
+    const end = k + 1 < starts.length ? starts[k + 1] : buf.length;
+    out.push(buf.subarray(starts[k], end));
+  }
+  return out;
+}
+
+function inflateOne(frame) {
+  return new Promise((resolve, reject) => {
+    if (typeof zlib.createZstdDecompress !== 'function') {
+      try { resolve(zlib.zstdDecompressSync(frame)); return; } catch (e) { reject(e); return; }
+    }
     const chunks = [];
     const dec = zlib.createZstdDecompress();
     dec.on('data', c => chunks.push(c));
     dec.on('end', () => resolve(Buffer.concat(chunks)));
     dec.on('error', reject);
-    dec.end(buf);
+    dec.end(frame);
   });
+}
+
+async function decodeSessionLog(file) {
+  const buf = await fs.promises.readFile(file);
+  const frames = splitZstdFrames(buf);
+  if (frames.length === 1) return inflateOne(frames[0]);
+  const parts = [];
+  let failed = 0;
+  for (const f of frames) {
+    try {
+      const out = await inflateOne(f);
+      if (out && out.length) parts.push(out);
+    } catch {
+      failed += 1;
+    }
+  }
+  if (parts.length === 0) throw new Error('frames-failed(n=' + frames.length + ')');
+  if (failed > 0) {
+    // Partial damage is still usable, but it must be visible, not silent.
+    parts.push(Buffer.from('\n<!-- ' + failed + '/' + frames.length + ' frames failed -->\n'));
+  }
+  return Buffer.concat(parts);
 }
 
 async function analyzeSession(entry) {
