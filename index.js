@@ -143,7 +143,20 @@ function foldOps(events) {
       const failed = (data.error && typeof data.error === 'object') || (msg && msg.isError === true);
       if (failed) {
         row.status = 'fail';
-        row.reason = data.error && typeof data.error.reason === 'string' ? data.error.reason : '';
+        row.reason = data.error && typeof data.error.reason === 'string' ? data.error.reason
+          : (data.error && typeof data.error.code === 'string' ? data.error.code : '');
+        // The result message carries content as an ARRAY of parts, so a plain
+        // string read came back empty and the mistake list had no cause to name.
+        let text = '';
+        if (msg) {
+          const c = msg.content;
+          if (typeof c === 'string') text = c;
+          else if (Array.isArray(c)) {
+            text = c.map(p => (p && typeof p.text === 'string' ? p.text : '')).filter(Boolean).join(' ');
+          }
+        }
+        if (!text && data.error && typeof data.error.message === 'string') text = data.error.message;
+        row.errorText = text.slice(0, 300);
       }
     }
   }
@@ -248,6 +261,7 @@ function gradeOf(axes) {
  * summary honest, and stops it from growing with the conversation.
  */
 const BRIEF_WINDOW = 30;
+const MISTAKE_WINDOW = 200;
 const BRIEF_MIN = 6;
 
 /**
@@ -520,6 +534,33 @@ function buildDshStatus(disk, currentId, currentEvents, currentOps) {
   };
 }
 
+/** Tool name reduced to the part that identifies it (mcp__x__bash -> bash). */
+function shortTool(name) {
+  const s = String(name || '');
+  const parts = s.split(/[._-]/);
+  return (parts[parts.length - 1] || s || '?').slice(0, 12);
+}
+
+/**
+ * One short label per failure cause. The point of the mistake list is to make a
+ * repeated slip recognisable, so the label must be the *kind* of error, not the
+ * full message — and short, because this rides the system prompt every step.
+ */
+function classifyMistake(op) {
+  const t = (String(op.reason || '') + ' ' + String(op.errorText || '')).toLowerCase();
+  // Ordered most specific first: "old_string not found in file" contains "not
+  // found" too, and would otherwise be reported as a path problem.
+  if (/old_string|not found in file|未匹配|no match/.test(t)) return '未匹配';
+  if (/enoent|no such file|not found|cannot find|找不到|不存在/.test(t)) return '路径';
+  if (/eacces|eperm|permission denied|denied|拒绝|sandbox|沙箱/.test(t)) return '权限';
+  if (/econnrefused|etimedout|timed out|timeout|network|连接|reset|fetch failed|could not fetch|enotfound|eai_again|getaddrinfo/.test(t)) return '网络';
+  if (/old_string|not found in file|未匹配|no match/.test(t)) return '未匹配';
+  if (/syntaxerror|unexpected token|parse error|语法/.test(t)) return '语法';
+  if (/already exists/.test(t)) return '已存在';
+  if (/invalid|illegal|参数/.test(t)) return '参数';
+  return '失败';
+}
+
 function buildBrief(events) {
   try {
     if (!Array.isArray(events) || events.length === 0) return '';
@@ -534,8 +575,26 @@ function buildBrief(events) {
     const perOp = ops.map(scoreOne);
     const avg = k => Math.round(perOp.reduce((s, x) => s + x[k], 0) / n);
     const grade = gradeOf({ eff: avg('eff'), info: avg('info'), exec: avg('exec'), result: avg('result'), risk: avg('risk') });
-    // Same tool failing repeatedly is one fact, not three: de-duplicate.
-    const fails = [...new Set(ops.filter(o => o.status === 'fail').map(o => String(o.what || '')))].filter(Boolean);
+    // Mistake list: the same slip twice is one lesson, so group by tool + cause
+    // and keep the counts. Network and permission failures are excluded — those
+    // are the environment refusing, not something the next attempt can do better,
+    // and listing them would teach the wrong lesson.
+    // The mistake list uses a longer window than the summary: a lesson learned
+    // 30 operations ago is still worth remembering, and dropping it would make
+    // the list useless exactly when it starts to be useful.
+    const recent = all.slice(-MISTAKE_WINDOW);
+    const groups = new Map();
+    for (const o of recent) {
+      if (o.status !== 'fail') continue;
+      const kind = classifyMistake(o);
+      if (kind === '网络' || kind === '权限') continue;
+      const key = shortTool(o.what) + ':' + kind;
+      groups.set(key, (groups.get(key) || 0) + 1);
+    }
+    const mistakes = [...groups.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([k, c]) => k + '×' + c);
     const rate = Math.round((ok / n) * 100);
 
     // One compact line. Everything that is not actionable is left out, because
@@ -548,7 +607,7 @@ function buildBrief(events) {
     if (fail > 0) line += `, 失败${fail}`;
     if (high > 0) line += `, 高风险${high}`;
     line += '.';
-    if (fails.length) line += ` 窗口内失败: ${fails.slice(0, 2).join('/')}.`;
+    if (mistakes.length) line += ` 错:${mistakes.join(';')}.`;
     return line;
 
   } catch {
