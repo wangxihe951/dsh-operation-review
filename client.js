@@ -741,7 +741,14 @@ window.__ModuleLoader__.load({
      * a published sandbox benchmark, quoted with its source and sample size.
      */
     function StatusCard({ status, t }) {
-      if (!status || !status.axes) return null;
+      // Always render the card so a missing payload is visible as empty state
+      // instead of silently vanishing — that is what made the first attempt look
+      // like "the feature was never added".
+      if (!status || !status.axes) {
+        return h(Card, { title: t('status.title') },
+          h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 10 } }, t('status.empty'))
+        );
+      }
       const m = status.measures || {};
       const ref = status.reference || {};
       const n = ref.runs;
@@ -879,7 +886,7 @@ window.__ModuleLoader__.load({
      * never disagree about what the latest operation is.
      */
     function useOps(pickedId, tick) {
-      const [remote, setRemote] = useState({ sessions: [], sessionId: null, ops: [], warning: '', error: '', loading: true });
+      const [remote, setRemote] = useState({ sessions: [], sessionId: null, ops: [], status: null, warning: '', error: '', loading: true });
       useEffect(() => {
         let alive = true;
         let timer = null;
@@ -897,6 +904,7 @@ window.__ModuleLoader__.load({
               sessions: Array.isArray(data.sessions) ? data.sessions : [],
               sessionId: data.sessionId || null,
               ops: Array.isArray(data.ops) ? data.ops : [],
+              status: data.status && data.status.axes ? data.status : null,
               warning: typeof data.warning === 'string' ? data.warning : '',
               error: data.ok === false ? String(data.error || 'error') : '',
               loading: false
