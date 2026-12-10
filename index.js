@@ -246,14 +246,15 @@ function gradeOf(axes) {
 const BRIEF_WINDOW = 30;
 const BRIEF_MIN = 6;
 
-function buildBrief() {
+/**
+ * Build the advisory line from Session events. The caller decides where the
+ * events come from: in-memory for the prompt (only the current state is needed,
+ * and it never depends on decompressing a log), disk for the panel (full history).
+ */
+function buildBrief(events) {
   try {
-    const disk = diskSessions();
-    if (!disk.length) return '';
-    const latest = disk[disk.length - 1];
-    if (!latest.file) return '';
-
-    const all = foldOps(readEventsFromDisk(latest.file));
+    if (!Array.isArray(events) || events.length === 0) return '';
+    const all = foldOps(events);
     if (all.length < BRIEF_MIN) return '';
     const ops = all.slice(-BRIEF_WINDOW);
 
@@ -407,12 +408,49 @@ export function apply(ctx) {
    */
   let cached = '';
   let cachedAt = 0;
-  const readBrief = () => {
+  const readBrief = (agent) => {
     const now = Date.now();
-    if (now - cachedAt > 15000) {
-      cached = buildBrief();
-      cachedAt = now;
+    if (now - cachedAt <= 15000) return cached;
+
+    let events = [];
+
+    // Preferred: this agent's own Session. The prompt only describes the present,
+    // so the in-memory log is exactly right, and it cannot fail because a log file
+    // is compressed in a codec this runtime lacks.
+    const own = agent && agent.session;
+    if (own && typeof own.snapshotEvents === 'function') {
+      try {
+        const snap = own.snapshotEvents();
+        if (Array.isArray(snap) && snap.length) events = snap;
+      } catch { events = []; }
     }
+
+    // Fallbacks, in order: any live Session, then the committed log on disk.
+    if (events.length === 0) {
+      try {
+        const agentCtx = agent && agent.ctx;
+        const sessions = agentCtx && typeof agentCtx.get === 'function' ? agentCtx.get('sessions') : undefined;
+        const raw = sessions && typeof sessions.list === 'function' ? sessions.list() : [];
+        const list = Array.isArray(raw) ? raw : [];
+        for (let i = list.length - 1; i >= 0 && events.length === 0; i--) {
+          const s = list[i];
+          if (s && typeof s.snapshotEvents === 'function') {
+            const snap = s.snapshotEvents();
+            if (Array.isArray(snap) && snap.length) events = snap;
+          }
+        }
+      } catch { /* keep going */ }
+    }
+    if (events.length === 0) {
+      try {
+        const disk = diskSessions();
+        const hit = disk.length ? disk[disk.length - 1] : undefined;
+        if (hit && hit.file) events = readEventsFromDisk(hit.file);
+      } catch { events = []; }
+    }
+
+    cached = buildBrief(events);
+    cachedAt = now;
     return cached;
   };
 
@@ -434,9 +472,9 @@ export function apply(ctx) {
         c.effect(() => prompt.section({
           name: 'session:operation-review',
           order: 9000,
-          text: '[操作复盘] {{dsh_operation_review_brief}}'
+          text: '{{dsh_operation_review_brief}}'
         }), 'dsh-operation-review: prompt section');
-        c.effect(() => prompt.variable('dsh_operation_review_brief', readBrief), 'dsh-operation-review: prompt variable');
+        c.effect(() => prompt.variable('dsh_operation_review_brief', () => readBrief(agent)), 'dsh-operation-review: prompt variable');
       });
     } catch { /* a prompt failure must never break the agent */ }
   });

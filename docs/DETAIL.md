@@ -96,6 +96,36 @@ ctx.systemPrompt.variable('dsh_operation_review_brief', readBrief)  // 每次装
 - 文本明确标注"仅供参考、不改规则"，避免被当作指令；
 - `systemPrompt` 服务不可用时静默跳过，不影响其余功能；会话操作不足 6 次时返回空串（空 section 不进提示）。
 
+### 为什么提示注入用内存、面板用磁盘
+
+两者取的是同一份事件，但来源不同，这是有意的：
+
+| 用途 | 数据源 | 原因 |
+|---|---|---|
+| **系统提示摘要** | 当前 agent 的 `session.snapshotEvents()`（内存） | 只需"现在的状态"；不依赖解压，升级或编码变化都不会让它变空 |
+| **侧边栏面板** | 磁盘 `session.v4.jsonl.zstd`（完整历史） | 需要重启前的全部记录与历史会话切换 |
+
+早期版本让两者共用磁盘源，结果当运行时缺少 zstd 解压能力时，摘要静默变成空串、面板也读不到历史。提示只描述当下，内存足够；面板要呈现历史，才值得承担解压成本。
+
+### 注册位置：必须在 agent 作用域
+
+`systemPrompt` 是 **agent 作用域**服务（agent loop 通过 `loopCtx.systemPrompt` 使用）。在插件全局层 `ctx.inject(['systemPrompt'])` 永远等不到它，而且**静默不执行**——最初两个版本就是这样无声失败的。正确做法：
+
+```js
+ctx.on('agent/created', (payload) => {
+  const agent = payload.agent;          // 注意：事件载荷是 { agent, source }
+  agent.ctx.inject(['systemPrompt'], (c) => {
+    c.effect(() => prompt.section({ … }), '… section');
+    c.effect(() => prompt.variable('dsh_operation_review_brief', () => readBrief(agent)), '… variable');
+  });
+});
+```
+
+两个容易踩的坑，都已在代码注释里标注：
+
+1. `agent/created` 派发的是 `{ agent, source }` 包装对象，不是 agent 本身；
+2. `ctx.inject` 等不到服务时不报错、不提示，只会安静地什么都不做。
+
 ### 只看最近窗口，避免陈旧误报
 
 摘要**只统计最近 30 次操作**，不是整个会话。原因有二：
