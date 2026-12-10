@@ -65,14 +65,14 @@ window.__ModuleLoader__.load({
           untitled: '未命名会话',
           serverOn: '服务端 {v}',
           serverStale: '⚠ 服务端未更新（界面已新，完全退出并重开 DSH 才生效）',
-          axes: { throughput: '吞吐量', stability: '稳定性', responsiveness: '响应速度', load: '负载', quality: '会话质量' },
-          short: { throughput: '吞', stability: '稳', responsiveness: '响', load: '载', quality: '质' },
+          axes: { throughput: '使用强度', stability: '稳定性', responsiveness: '响应速度', load: '负载余量', quality: '会话质量' },
+          short: { throughput: '强度', stability: '稳定', responsiveness: '响应', load: '余量', quality: '质量' },
           measure: {
-            throughput: '{n} 次操作',
-            stability: '{p}% 成功',
-            responsiveness: '中位 {ms}ms · 行业 p50 {ref}ms',
-            load: '{sessions} 个会话 · {mb} MB',
-            quality: '平均 {score} 分'
+            throughput: '{n} 次（只反映用量，不代表好坏）',
+            stability: '{p}% 成功（越高越少出错）',
+            responsiveness: '中位 {ms}ms · 行业 p50 {ref}ms（越高越快）',
+            load: '{sessions} 个会话 · {mb} MB（越高越轻松）',
+            quality: '平均 {score} 分（越高操作越好）'
           },
           sessionsTitle: '会话评级',
           expand: '展开五项',
@@ -81,7 +81,7 @@ window.__ModuleLoader__.load({
           currentMark: '当前',
           archivedNote: '已排除 {n} 个归档会话（不计入任何统计）。',
           overallTitle: '整机总评',
-          overallNote: '与上面会话级的五维不同：这五项只在整机层面成立。',
+          overallNote: '与上面会话级的五维不同：这五项只在整机层面成立。除「使用强度」外，越靠外越好；使用强度只反映用量，不代表好坏。',
           fleet: '这台 DSH 共 {sessions} 个会话、合计 {total} MB，最长 {longest} MB；它们不进入当前对话，因此不计入评分。',
           fleetNote: '评分只按当前会话算——其他会话的历史不会进入模型上下文。',
           verdict: { better: '优于行业', even: '接近行业', worse: '低于行业', na: '—' },
@@ -192,14 +192,14 @@ window.__ModuleLoader__.load({
           untitled: 'Untitled Session',
           serverOn: 'Host {v}',
           serverStale: '⚠ Host not reloaded (UI is newer; fully quit and reopen DSH)',
-          axes: { throughput: 'Throughput', stability: 'Stability', responsiveness: 'Responsiveness', load: 'Load', quality: 'Session quality' },
-          short: { throughput: 'Tpt', stability: 'Sta', responsiveness: 'Rsp', load: 'Lod', quality: 'Qly' },
+          axes: { throughput: 'Usage volume', stability: 'Stability', responsiveness: 'Responsiveness', load: 'Headroom', quality: 'Session quality' },
+          short: { throughput: 'Vol', stability: 'Sta', responsiveness: 'Rsp', load: 'Hdr', quality: 'Qly' },
           measure: {
-            throughput: '{n} operations',
-            stability: '{p}% success',
-            responsiveness: 'median {ms}ms · industry p50 {ref}ms',
-            load: '{sessions} Sessions · {mb} MB',
-            quality: 'average {score}'
+            throughput: '{n} ops (usage only, not good or bad)',
+            stability: '{p}% success (higher = fewer errors)',
+            responsiveness: 'median {ms}ms · industry p50 {ref}ms (higher = faster)',
+            load: '{sessions} Sessions · {mb} MB (higher = more headroom)',
+            quality: 'average {score} (higher = better operations)'
           },
           sessionsTitle: 'Session grades',
           expand: 'Show five axes',
@@ -208,7 +208,7 @@ window.__ModuleLoader__.load({
           currentMark: 'current',
           archivedNote: '{n} archived Sessions excluded from every figure.',
           overallTitle: 'Whole-DSH review',
-          overallNote: 'Not the Session axes averaged: these five only exist at fleet level.',
+          overallNote: 'Not the Session axes averaged: these five only exist at fleet level. Further out is better for every axis except Usage volume, which only counts activity.',
           fleet: 'This DSH holds {sessions} Sessions, {total} MB total, largest {longest} MB; they never enter this conversation, so they are not scored.',
           fleetNote: 'The score is per-Session: history from other Sessions does not enter the model context.',
           verdict: { better: 'faster than industry', even: 'near industry', worse: 'slower than industry', na: '—' },
@@ -892,7 +892,9 @@ window.__ModuleLoader__.load({
             t,
             size: 200,
             axisKeys: STATUS_AXES,
-            labelOf: (a, compact) => (compact ? t('status.short.' + a) : t('status.axes.' + a))
+            // Two-character labels on the radar; the full name and its direction
+            // are spelled out in the row list below, where there is room.
+            labelOf: (a) => t('status.short.' + a)
           })
         ),
         h('div', { style: { marginTop: 4 } },
