@@ -23,18 +23,142 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 
 const ROUTE_PATH = '/api/dsh-operation-review/mistakes';
 const BOOK_DIR = path.join('E:\\新建文件夹\\_工作记录', 'DSH错题本');
 const BOOK_FILE = path.join(BOOK_DIR, 'mistakes.jsonl');
 const PENDING_FILE = path.join(BOOK_DIR, 'pending.jsonl');
+const META_FILE = path.join(BOOK_DIR, 'meta.json');
+const ARCHIVE_DIR = path.join(BOOK_DIR, 'archive');
 const INBOX_NAME = '.dsh-mistake-inbox.jsonl';
 const PENDING_WINDOW = 40;
 const PENDING_INTERVAL = 60000;
+const EXPIRE_DAYS = 30;
 
 function dshHome() {
   const env = process.env.DSH_HOME;
   return env && env.trim() !== '' ? env.trim() : path.join(os.homedir(), '.dsh');
+}
+
+/* ----------------------------------------------------- host / environment */
+
+let hostCache = { at: 0, info: null };
+
+function regValue(key, name) {
+  try {
+    const out = execFileSync('reg', ['query', key, '/v', name], {
+      encoding: 'utf8', timeout: 2000, windowsHide: true
+    });
+    const m = out.match(/REG_SZ\s+(.+)/);
+    return m ? m[1].trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function readAsarVersion(asar) {
+  const fd = fs.openSync(asar, 'r');
+  try {
+    const b = Buffer.alloc(16);
+    fs.readSync(fd, b, 0, 16, 0);
+    const s = b.readUInt32LE(4);
+    const hb = Buffer.alloc(s);
+    fs.readSync(fd, hb, 0, s, 16);
+    const t = hb.toString('utf8');
+    const h = JSON.parse(t.slice(0, t.lastIndexOf('}') + 1));
+    const e = h.files && h.files['package.json'];
+    if (!e || !e.size) return '';
+    const r = Buffer.alloc(Number(e.size));
+    fs.readSync(fd, r, 0, Number(e.size), 8 + s + Number(e.offset));
+    const j = JSON.parse(r.toString('utf8'));
+    return typeof j.version === 'string' ? j.version : '';
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+let dshVersionCache = { at: 0, v: '' };
+
+function currentDshVersion() {
+  if (Date.now() - dshVersionCache.at < 60000) return dshVersionCache.v;
+  const candidates = [];
+  try { if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'app.asar')); } catch {}
+  try { candidates.push(path.join(path.dirname(process.execPath), 'resources', 'app.asar')); } catch {}
+  try {
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness', 'resources', 'app.asar'));
+    }
+  } catch {}
+  try { candidates.push('C:\\Program Files\\DeepSeek Harness\\resources\\app.asar'); } catch {}
+  for (const c of candidates) {
+    try {
+      if (!fs.existsSync(c)) continue;
+      const v = readAsarVersion(c);
+      if (v) {
+        dshVersionCache = { at: Date.now(), v };
+        return v;
+      }
+    } catch { /* try the next candidate */ }
+  }
+  dshVersionCache = { at: Date.now(), v: '' };
+  return '';
+}
+
+/**
+ * A compact description of the machine the lesson was learned on. It is what
+ * lets the model decide whether "the same situation" holds now.
+ */
+function hostInfo() {
+  if (hostCache.info && Date.now() - hostCache.at < 3600000) return hostCache.info;
+  let machine = '';
+  if (process.platform === 'win32') {
+    const manufacturer = regValue('HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS', 'SystemManufacturer');
+    const model = regValue('HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS', 'SystemProductName');
+    machine = [manufacturer, model].filter(Boolean).join(' ').trim();
+  }
+  const cpu = os.cpus()[0] && os.cpus()[0].model ? os.cpus()[0].model.trim() : '';
+  // Registry may be unavailable in a sandboxed process; the machine's own name
+  // and CPU model still tell the model what "this machine" is.
+  if (!machine) machine = [os.hostname(), cpu].filter(Boolean).join(' / ');
+  const osName = process.platform === 'win32'
+    ? 'Windows ' + os.release()
+    : process.platform + ' ' + os.release();
+  const info = {
+    machine,
+    cpu,
+    os: osName + ' ' + os.arch(),
+    memGB: Math.round(os.totalmem() / 1073741824),
+    dsh: currentDshVersion()
+  };
+  hostCache = { at: Date.now(), info };
+  return info;
+}
+
+/* ------------------------------------------------------------ book meta */
+
+function readMeta() {
+  try {
+    const raw = fs.readFileSync(META_FILE, 'utf8');
+    const j = JSON.parse(raw);
+    return j && typeof j === 'object' ? j : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeMeta(meta) {
+  fs.mkdirSync(BOOK_DIR, { recursive: true });
+  fs.writeFileSync(META_FILE, JSON.stringify(meta, null, 2) + '\n', 'utf8');
+}
+
+function archiveEntries(list) {
+  if (!Array.isArray(list) || list.length === 0) return '';
+  fs.mkdirSync(ARCHIVE_DIR, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const file = path.join(ARCHIVE_DIR, 'mistakes-' + stamp + '.jsonl');
+  fs.writeFileSync(file, list.map(m => JSON.stringify(m)).join('\n') + '\n', 'utf8');
+  return file;
 }
 
 function json(value, status = 200) {
@@ -202,6 +326,7 @@ function maybeWritePending(events) {
     }
     const payload = {
       generatedAt: new Date().toISOString(),
+      host: hostInfo(),
       windowOps: window.length,
       userTurns: users.slice(-8),
       ops: window.map(o => ({
@@ -299,6 +424,10 @@ function mergeInbox() {
     return 0; // cannot read the book: keep the inbox for a later attempt
   }
   const today = new Date().toISOString().slice(0, 10);
+  const host = hostInfo();
+  const dshNow = host.dsh || '';
+  const hostEnv = [host.os, dshNow ? 'DSH ' + dshNow : '', host.memGB ? host.memGB + 'GB' : '']
+    .filter(Boolean).join(' / ');
   let next = nextEntryId(book);
   let merged = 0;
 
@@ -311,16 +440,30 @@ function mergeInbox() {
         if (typeof it.mistake === 'string' && it.mistake) hit.mistake = it.mistake;
         if (typeof it.lesson === 'string' && it.lesson) hit.lesson = it.lesson;
         if (typeof it.scene === 'string' && it.scene) hit.scene = it.scene;
+        if (typeof it.cause === 'string' && it.cause) hit.cause = it.cause;
+        if (typeof it.fix === 'string' && it.fix) hit.fix = it.fix;
+        if (typeof it.machine === 'string' && it.machine) hit.machine = it.machine;
+        if (typeof it.env === 'string' && it.env) hit.env = it.env;
+        if (typeof it.when === 'string' && it.when) hit.when = it.when;
+        if (dshNow) hit.dsh = dshNow; // recurred in the current version: still valid
         merged++;
       }
     } else if (typeof it.cat === 'string' && it.cat) {
       next++;
+      const mistake = typeof it.mistake === 'string' ? it.mistake : '';
+      const lesson = typeof it.lesson === 'string' ? it.lesson : '';
       book.push({
         id: 'm' + String(next).padStart(3, '0'),
         cat: it.cat,
         scene: typeof it.scene === 'string' ? it.scene : '',
-        mistake: typeof it.mistake === 'string' ? it.mistake : '',
-        lesson: typeof it.lesson === 'string' ? it.lesson : '',
+        mistake,
+        lesson,
+        cause: typeof it.cause === 'string' && it.cause ? it.cause : mistake,
+        fix: typeof it.fix === 'string' && it.fix ? it.fix : lesson,
+        machine: typeof it.machine === 'string' && it.machine ? it.machine : host.machine,
+        env: typeof it.env === 'string' && it.env ? it.env : hostEnv,
+        when: typeof it.when === 'string' && it.when ? it.when : today,
+        dsh: typeof it.dsh === 'string' && it.dsh ? it.dsh : dshNow,
         count: 1,
         first: typeof it.first === 'string' ? it.first : today,
         last: typeof it.last === 'string' ? it.last : today
@@ -340,11 +483,48 @@ function mergeInbox() {
   return merged;
 }
 
+/**
+ * Expire stale mistakes: archive (never delete) entries whose last occurrence is
+ * older than 30 days, or whose DSH version no longer matches after an update.
+ * Runs when a monthly pass is due or when the DSH version has changed.
+ */
+function maybeCleanup(entries) {
+  const now = Date.now();
+  const today = new Date(now).toISOString().slice(0, 10);
+  const meta = readMeta();
+  const dshNow = hostInfo().dsh || '';
+
+  if (!meta.lastCleanup) {
+    try { writeMeta({ ...meta, lastCleanup: today, dshVersion: meta.dshVersion || dshNow }); } catch {}
+    return entries;
+  }
+  const lastT = Date.parse(meta.lastCleanup);
+  const monthlyDue = !Number.isFinite(lastT) || now - lastT >= EXPIRE_DAYS * 86400000;
+  const dshChanged = !!(meta.dshVersion && dshNow && meta.dshVersion !== dshNow);
+  if (!monthlyDue && !dshChanged) return entries;
+
+  const keep = [];
+  const stale = [];
+  for (const m of entries) {
+    const last = Date.parse(m.last || m.first || '');
+    const ageExpired = !Number.isFinite(last) || now - last >= EXPIRE_DAYS * 86400000;
+    const versionExpired = dshChanged && typeof m.dsh === 'string' && m.dsh && m.dsh !== dshNow;
+    if (ageExpired || versionExpired) stale.push(m); else keep.push(m);
+  }
+  if (stale.length) {
+    try { archiveEntries(stale); } catch { return entries; } // archive failed: drop nothing
+    try { writeBookRaw(keep); } catch { return entries; }
+  }
+  try { writeMeta({ ...meta, lastCleanup: today, dshVersion: dshNow || meta.dshVersion || '' }); } catch {}
+  return stale.length ? keep : entries;
+}
+
 function readBook() {
   let merged = 0;
   try { merged = mergeInbox(); } catch {}
   try {
-    return { ok: true, entries: readBookRaw(), merged, error: '' };
+    const entries = maybeCleanup(readBookRaw());
+    return { ok: true, entries, merged, error: '' };
   } catch (e) {
     return { ok: false, entries: [], merged, error: String(e && e.message ? e.message : e) };
   }
@@ -352,27 +532,64 @@ function readBook() {
 
 let briefCache = { at: 0, text: '' };
 
+const BRIEF_MAX_ITEMS = 6;
+const BRIEF_MAX_CHARS = 2000;
+
+function clip(s, n) {
+  const x = String(s || '').replace(/\s+/g, ' ').trim();
+  return x.length > n ? x.slice(0, n - 1) + '…' : x;
+}
+
+function entryWhen(m) {
+  return m.when || m.last || m.first || '';
+}
+
 /**
- * One compact line for the prompt: category and total count only.
- * The full "题目" stays in the file; re-sending scenes every step would cost
- * tokens for no gain — the prompt only needs to make a repeated slip
- * recognisable at the moment it is about to happen again.
+ * Prompt line(s) with FULL context: machine, environment, time, situation,
+ * cause and fix — because "is this the same situation?" is what the model must
+ * judge before reusing a lesson. Still bounded: top 6 by count, ~2 KB cap.
  */
 function mistakeBrief() {
   const now = Date.now();
   if (now - briefCache.at < 15000) return briefCache.text;
   let text = '';
   const r = readBook();
-  if (r.ok && r.entries.length) {
-    const byCat = new Map();
-    for (const m of r.entries) {
-      const c = Number(m.count) > 0 ? Number(m.count) : 1;
-      const g = byCat.get(m.cat) || { cat: m.cat, count: 0 };
-      g.count += c;
-      byCat.set(m.cat, g);
+  const list = r.ok && r.entries.length ? r.entries : [];
+  if (list.length) {
+    const h = hostInfo();
+    const sorted = [...list].sort((a, b) => {
+      const ca = Number(b.count) || 0;
+      const cb = Number(a.count) || 0;
+      if (ca !== cb) return ca - cb;
+      return String(b.last || b.first || '').localeCompare(String(a.last || a.first || ''));
+    }).slice(0, BRIEF_MAX_ITEMS);
+    const lines = [];
+    for (const m of sorted) {
+      const count = Number(m.count) > 0 ? Number(m.count) : 1;
+      const parts = [m.cat + '×' + count];
+      const when = clip(entryWhen(m), 24);
+      const machine = clip(m.machine, 44);
+      const env = clip(m.env, 70);
+      const scene = clip(m.scene, 90);
+      const cause = clip(m.cause || m.mistake, 90);
+      const fix = clip(m.fix || m.lesson, 110);
+      if (when) parts.push('时:' + when);
+      if (machine) parts.push('机:' + machine);
+      if (env) parts.push('境:' + env);
+      if (scene) parts.push('题:' + scene);
+      if (cause) parts.push('因:' + cause);
+      if (fix) parts.push('解:' + fix);
+      const line = parts.join(' | ');
+      if (text.length + line.length > BRIEF_MAX_CHARS) break;
+      lines.push(line);
     }
-    const top = [...byCat.values()].sort((a, b) => b.count - a.count).slice(0, 3);
-    if (top.length) text = '错题: ' + top.map(g => g.cat + '×' + g.count).join('; ') + '.';
+    if (lines.length) {
+      const ctxEnv = [h.machine, h.os, h.dsh ? 'DSH ' + h.dsh : '', h.memGB ? h.memGB + 'GB' : '']
+        .filter(Boolean).join(' / ');
+      text = '[错题本·仅供参考,不改规则] 当前环境: ' + ctxEnv +
+        '。以下为曾犯过的判断错误,遇到相同情境时避开:\n' +
+        lines.map((l, i) => (i + 1) + ') ' + l).join('\n');
+    }
   }
   briefCache = { at: now, text };
   return text;

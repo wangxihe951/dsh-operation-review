@@ -25,6 +25,11 @@ window.__ModuleLoader__.load({
         readFail: '读取失败',
         retry: '重试',
         scene: '题目',
+        cause: '出错原因',
+        fix: '解决方法',
+        when: '时间',
+        machine: '机器',
+        env: '环境',
         mistake: '错在哪',
         lesson: '教训',
         times: '×{n}',
@@ -44,6 +49,11 @@ window.__ModuleLoader__.load({
         readFail: 'Failed to read',
         retry: 'Retry',
         scene: 'Situation',
+        cause: 'Cause',
+        fix: 'Fix',
+        when: 'When',
+        machine: 'Machine',
+        env: 'Environment',
         mistake: 'What went wrong',
         lesson: 'Lesson',
         times: '×{n}',
@@ -230,13 +240,19 @@ window.__ModuleLoader__.load({
                   ),
                   isOpen
                     ? h('div', { style: S.entry },
-                        g.items.map((m, i) => h('div', { key: m.id || i, style: { marginBottom: 10 } },
+                        g.items.map((m, i) => h('div', { key: m.id || i, style: { marginBottom: 12 } },
                           h('div', { style: S.fieldLabel }, t('scene')),
                           h('div', { style: S.fieldText }, m.scene || '—'),
-                          h('div', { style: S.fieldLabel }, t('mistake')),
-                          h('div', { style: S.fieldText }, m.mistake || '—'),
-                          h('div', { style: S.fieldLabel }, t('lesson')),
-                          h('div', { style: S.lessonText }, m.lesson || '—')
+                          h('div', { style: S.fieldLabel }, t('cause')),
+                          h('div', { style: S.fieldText }, (m.cause || m.mistake) || '—'),
+                          h('div', { style: S.fieldLabel }, t('fix')),
+                          h('div', { style: S.lessonText }, (m.fix || m.lesson) || '—'),
+                          h('div', { style: S.fieldLabel }, t('when')),
+                          h('div', { style: S.fieldText }, (m.when || m.last || m.first) || '—'),
+                          h('div', { style: S.fieldLabel }, t('machine')),
+                          h('div', { style: S.fieldText }, m.machine || '—'),
+                          h('div', { style: S.fieldLabel }, t('env')),
+                          h('div', { style: S.fieldText }, m.env || '—')
                         ))
                       )
                     : null
