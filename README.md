@@ -1,57 +1,104 @@
-# dsh-operation-review
+# 错题本 · Mistake Book
 
-一个 **只读** 的 DeepSeek Harness (DSH) 侧边栏插件：记录当前会话中的工具调用级操作，按五个阶段（每 3 次 / 每 10 次 / 每周 / 每月 / 全部）给出摘要、五维雷达图评价与结合式评鉴建议。
+一个只读的 DeepSeek Harness (DSH) 插件：把 AI 在**执行你的命令时犯下的判断错误**沉淀下来，
+以下一次思考可读的极短形式注入。设置页侧边栏中的「错题本」查看全部条目。
+
+## 它解决什么问题
+
+AI 每个会话都从零开始：不知道上次哪里判断错了，哪类错误反复出现。
+
+错题本把一条教训记成：
+
+- **题目**（犯错时的情境：当时在做什么、面对什么）
+- **错在哪**（具体判断失误）
+- **教训**（下次应该怎么做）
+
+并在后续每一步思考里只带最关键的一行：
+
+```
+错题: 取证不足×2; 改一处漏同类×2; 验证转嫁×1.
+```
+
+不是仪表盘，不是评分；**唯一目标是让 AI 少犯已经犯过的错**。
 
 ## 特性
 
-- 只读、零操作权限：不注册工具、不改会话日志、不改配置、不发网络请求。
-- 侧边栏面板：`sidebar.panellist` 槽位，视觉沿用 `dsh-context` 的主题 token。
-- 五维评价：执行效率、信息有效性、执行有效性、结果有效性、风险评估；规则化自动打分，可解释可复核。
-- 自动评语：摘要与建议都由同一批事实生成，数据不足时明确说明。
-- 本地存储：记录仅保存在浏览器 `localStorage`，最多 5000 条；清空不影响会话。
+- **只有一个功能**：错题本。入口在 **设置 → 错题本**（`settings.section`）。
+- **注入极短**：约 40 字/步；错题本为空时**完全不注入**。
+- **跨会话持久**：错题存在本地 JSONL，可直接看、手改、备份。
+- **自动沉淀**：定时审计 agent 判断新错题；插件负责导出材料、合并结果。
+- **审计隔离**：审计会话自己的操作不会污染待审材料。
+- **纯只读**：不写会话日志、不注册工具、不发网络请求。
+
+## 数据流
+
+```
+主会话操作 ──(Host 每 turn 节流导出)──▶ pending.jsonl
+                                            │
+                                   定时审计 agent（每天 18:30）
+                                            │ 读 pending + mistakes，判断判断错误
+                                            ▼
+                        workspace/.dsh-mistake-inbox.jsonl
+                                            │ Host 读错题本时合并
+                                            ▼
+                    E:\新建文件夹\_工作记录\DSH错题本\mistakes.jsonl
+                                            │
+                       ┌────────────────────┴──────────────────┐
+                       ▼                                       ▼
+              systemPrompt 注入一行                  设置 → 错题本（全量可读）
+```
+
+## 文件位置
+
+| 文件 | 路径 | 说明 |
+|---|---|---|
+| 错题本 | `E:\新建文件夹\_工作记录\DSH错题本\mistakes.jsonl` | 主数据，一行一条 |
+| 待审材料 | `E:\新建文件夹\_工作记录\DSH错题本\pending.jsonl` | 最近 40 条操作 + 8 轮用户原话（Host 写） |
+| 审计投递箱 | `<workspace>/.dsh-mistake-inbox.jsonl` | 审计 agent 写，Host 合并后清空 |
+
+D 盘 `D:\Record.dsh\DSH错题本\` 是历史只读存档，不再写入。
+
+### 一条错题
+
+```json
+{
+  "id": "m003",
+  "cat": "改结构漏下游",
+  "scene": "把 status 结构从顶层 axes 改成 total.axes，只改了 host 和组件",
+  "mistake": "取数 hook 的判空仍写 data.status.axes，新结构下永远为假",
+  "lesson": "改返回结构后全局搜索旧字段名，把所有读取点一起改",
+  "count": 1,
+  "first": "2026-12-10",
+  "last": "2026-12-10"
+}
+```
+
+`scene` 就是「题目」：没有情境的错题以后无法复用。
 
 ## 目录结构
 
 ```
 dsh-operation-review/
 ├── package.json          # bundle manifest + client 声明
-├── cordis.patch.yml      # 插入一行 bundle row
-├── index.js              # Host 半：空 apply（零副作用）
-├── client.js             # Client 半：侧边栏面板主体
-├── icon.svg              # 图标
-├── locale/
-│   ├── zh.json
-│   └── en.json
-└── docs/DETAIL.md        # 插件详情（市场页展示）
+├── cordis.patch.yml      # bundle row
+├── index.js              # Host：错题读写、pending 导出、注入、路由
+├── client.js             # Client：设置页「错题本」section
+├── icon.svg
+├── locale/{zh,en}.json
+├── docs/DETAIL.md
+├── submit/               # dsh-market 收录条目
+└── install.mjs           # 安装脚本（手工注入）
 ```
 
 ## 兼容性
 
-- DSH `>=0.2.2-rc.1 <0.3.0-0`
-- 已在 DSH 0.2.2-rc.5 上做 `plugin_guard check-install`：无冲突、不兼容或重复功能。
-- Client 只 `require('react')`，不加载任何宿主包。
+- DSH `>=0.2.2-rc.1 <0.4.0-0`
+- 已验证：DSH 0.3.0-rc.2（桌面端）
 
-## 安装（三种方式）
-
-### A. 插件市场 / 本地目录
-DSH → 设置 → 插件 → 添加插件 → 选择本目录（或仓库克隆后的 `dsh-operation-review/` 目录）。
-
-### B. 命令行（可在手机端 DSH 指导下执行）
-在能访问本机文件的 DSH 会话里说：
-> 请用 `plugin_manager` 的 `install_bundle`，target 为本仓库的 `dsh-operation-review` 目录绝对路径，enabled=true。
-
-### C. github 源
-若市场支持 GitHub 源，填入 `github:<你的用户名>/dsh-operation-review`。
-
-> 注意：桌面端在运行时安装插件可能因文件占用报 `EPERM`。若遇到，先完全退出 DSH（含托盘）再装，或用手机端/另一会话执行安装。
-
-## 数据边界（重要）
-
-DSH 没有"所有界面点击"的事件流。本插件记录的是**工具调用 / 轮次级**操作，不记录鼠标点击或键盘输入。数据经 `sessions` 服务订阅当前会话的 `tool/call` 与 `tool/result` 事件得到，与会话日志一致。若当前无会话或宿主未暴露 `sessions` 服务，面板显示空状态——这是权限边界，不是故障。
-
-## 开发校验
+## 安装
 
 ```bash
-node --check client.js
-node --check index.js
+node install.mjs
 ```
+
+完全退出 DSH（含托盘）后重新启动。插件元数据与 Host 改动需重启；client 改动会热加载刷新。

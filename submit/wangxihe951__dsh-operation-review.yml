@@ -2,5 +2,5 @@ url: https://github.com/wangxihe951/dsh-operation-review
 name: wangxihe951/dsh-operation-review
 category: session
 description:
-  en: "Read-only operation journal: records the tool calls in a Session, scores them on five weighted axes with an S-E grade, and presents a radar chart in a sidebar panel and a draggable floating widget."
-  zh: 只读操作复盘：记录会话中的工具调用，按五维加权评分并给出 S-E 等级，在侧边栏面板与可拖动浮动挂件中展示雷达图。
+  en: "Mistake Book: records the judgement errors the assistant made while carrying out your commands (situation, what went wrong, lesson) and feeds a one-line reminder of them back into the next thinking step. Viewable in Settings."
+  zh: 错题本：把 AI 执行命令时犯下的判断错误（题目、错在哪、教训）记下来，并在下一次思考时注入一句极短的提醒，设置页可查看全部条目。

@@ -1,6 +1,6 @@
 {
   "name": "dsh-operation-review",
-  "version": "1.28.0",
+  "version": "2.0.0",
   "type": "module",
   "repository": {
     "type": "git",
@@ -11,11 +11,11 @@
     "dsh-plugin",
     "dsh",
     "deepseek-harness",
-    "audit",
-    "observability",
-    "radar"
+    "mistake-book",
+    "self-review",
+    "audit"
   ],
-  "description": "Read-only operation journal: reads committed Session logs, scores tool calls on five weighted axes with an S-E grade, shows a radar chart in a sidebar panel and a draggable floating widget, and contributes a short low-priority summary to the model prompt.",
+  "description": "Mistake book: records the judgement errors the assistant made while carrying out your commands and feeds a one-line reminder of them back into the next thinking step.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -31,7 +31,7 @@
     "icon.svg"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "dsh": ">=0.2.2-rc.1 <0.4.0-0"
   },
   "dsh": {
     "bundle": {
